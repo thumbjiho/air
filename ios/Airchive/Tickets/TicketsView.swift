@@ -140,7 +140,11 @@ struct TicketsView: View {
     @ViewBuilder
     private var bottomBar: some View {
         if let f = app.centerFlight, TimeCalc.ready(f) {
+            // 편집 화면에서 티켓이 아래로부터 올라오는 동안에는 숨겨 둔다. 먼저 나타나면 올라오는 티켓이 버튼을 덮고 지나간다
+            let rising = app.hopping?.id == f.id && app.hopping?.from == .below
             MiniButton(title: "이미지 저장", icon: .download, height: 44, fill: true) { share(f) }
+                .opacity(rising ? 0 : 1)
+                .animation(.easeOut(duration: 0.25), value: rising)
         } else {
             Color.clear.frame(height: 44)
         }

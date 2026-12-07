@@ -110,7 +110,9 @@ final class AppModel {
         swapDelay = max(0, appear - fade)
         busy = true
         dockHold = screen
-        withAnimation(.easeOut(duration: fade)) { dockOff = true; screenOff = true }
+        // 버튼 줄은 화면보다 조금 먼저 다 사라진다. 다음 화면을 그리느라 한 박자 멈칫하면, 흐려지던 버튼 줄이 덜 사라진 채 다음 화면의 버튼으로 바뀌어 보인다
+        withAnimation(.easeOut(duration: fade * 0.7)) { dockOff = true }
+        withAnimation(.easeOut(duration: fade)) { screenOff = true }
         if let id {
             hidden.insert(id)
             // 편집 화면으로 갈 때는 티켓이 화면 밖에 있으니 바로 끝내고, 돌아올 때는 내 티켓 화면이 다 나타날 때까지 자리를 지킨다
@@ -124,12 +126,14 @@ final class AppModel {
         }
         let release = fade + 0.12
         DispatchQueue.main.asyncAfter(deadline: .now() + release) { [weak self] in self?.dockHold = nil }
-        // 버튼 줄은 다음 화면의 버튼으로 바뀐 뒤에만 다시 나타난다. 더 일찍 나타나면 앞 화면의 버튼(발권, 체크인)이 잠깐 되살아난다
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(appear, release)) { [weak self] in
+        // 버튼 줄은 다음 화면의 버튼으로 바뀐 뒤에만 다시 나타난다. 더 일찍 나타나면 앞 화면의 버튼(발권, 체크인)이 잠깐 되살아난다.
+        // 편집 화면으로 갈 때는 내려가는 티켓이 버튼 줄 자리를 다 지나간 뒤에 나타난다. 일찍 나타나면 티켓이 발권 버튼 위를 덮고 지나간다
+        let dockAt = max(toEditor && id != nil ? leave + move : appear, release)
+        DispatchQueue.main.asyncAfter(deadline: .now() + dockAt) { [weak self] in
             guard let self else { return }
             withAnimation(.easeOut(duration: 0.3)) { self.dockOff = false }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(appear, release) + 0.35) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + dockAt + 0.35) { [weak self] in
             guard let self else { return }
             self.swap = .plain
             if self.hopping == nil { self.busy = false }
