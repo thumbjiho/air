@@ -57,7 +57,14 @@ struct TicketsView: View {
         .onChange(of: picked) { _, item in
             guard let item else { return }
             picked = nil
-            Task { await attach(item) }
+            // 사진을 불러오는 동안 로딩 화면으로 덮고 조작을 막는다
+            app.busy = true
+            app.loadingPhoto = true
+            Task {
+                let ok = await attach(item)
+                app.loadingPhoto = false
+                if !ok { app.busy = false }
+            }
         }
         .sheet(item: $sharing) { url in ShareSheet(items: [url]).presentationDetents([.medium, .large]) }
         .onAppear { if store.tiltOn { Motion.shared.start() } }
@@ -322,21 +329,28 @@ struct TicketsView: View {
         app.biting = f.id
     }
 
-    private func attach(_ item: PhotosPickerItem) async {
-        guard let id = app.carId, let f = store.flight(id), f.kept else { return }
+    /// 사진을 불러와 끼운다. 인쇄가 시작되면 true
+    private func attach(_ item: PhotosPickerItem) async -> Bool {
+        guard let id = app.carId, let f = store.flight(id), f.kept else { return false }
         guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
+            app.loadingPhoto = false
             app.ask(ConfirmRequest(title: "사진을 열 수 없습니다", text: "다른 사진을 골라 주세요.", cancel: nil))
-            return
+            return false
         }
         guard let place = store.attachPhoto(image, to: id) else {
+            app.loadingPhoto = false
             app.ask(ConfirmRequest(title: "사진을 저장할 수 없습니다", text: "기기 저장 공간을 확인해 주세요.", cancel: nil))
-            return
+            return false
         }
         let old = f.photo?.id
+        // 인쇄가 끝나 클립에 끼워질 때까지는 카드에 사진이 없는 것처럼 보인다
+        app.pinning = id
         store.update(id) { $0.photo = place }
         if let old { store.dropPhoto(old) }
-        // 사진을 끼운 뒷면이 발권구에서 인쇄되어 나온다
+        app.loadingPhoto = false
+        // 카드가 뒷면으로 돌아선 뒤 사진만 발권구에서 인쇄되어 나온다
         app.printPhoto(id)
+        return true
     }
 }
 

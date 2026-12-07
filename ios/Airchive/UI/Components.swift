@@ -172,6 +172,33 @@ struct ConfirmOverlay: View {
     }
 }
 
+/// 고른 사진을 불러오는 동안 화면을 덮는다. 그동안 다른 조작을 받지 않아 같은 사진을 다시 고르지 않게 한다
+struct LoadingOverlay: View {
+    let text: String
+    @State private var shown = false
+
+    var body: some View {
+        ZStack {
+            Color(hex: 0x0F1115, alpha: 0.32).ignoresSafeArea()
+                .background(.ultraThinMaterial.opacity(0.5))
+                .contentShape(Rectangle())
+                .onTapGesture {}
+            VStack(spacing: 12) {
+                ProgressView().controlSize(.large).tint(Color.ink)
+                Text(text).ui(15, 20, .semibold, .ink)
+            }
+            .padding(.vertical, 24)
+            .frame(width: 200)
+            .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.field))
+            .shadow(color: Color(hex: 0x0F1115, alpha: 0.28), radius: 30, y: 20)
+            .scaleEffect(shown ? 1 : 0.92)
+            .opacity(shown ? 1 : 0)
+        }
+        .onAppear { withAnimation(Bezier.overshoot.animation(0.32)) { shown = true } }
+        .transition(.opacity.animation(.easeOut(duration: 0.16)))
+    }
+}
+
 /// 이미지 공유 시트
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]

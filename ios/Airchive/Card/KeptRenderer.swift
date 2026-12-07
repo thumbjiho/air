@@ -119,20 +119,23 @@ enum KeptRenderer {
         g.restoreGState()
     }
 
-    static func drawBack(_ g: CGContext, _ f: Flight, photo: UIImage?) {
-        guard let p = f.photo else { stub(g, f, blank: true); return }
-        g.saveGState()
-        g.setShadow(offset: CGSize(width: 0, height: 2), blur: 4.8, color: UIColor(hex: 0x0F1115, alpha: 0.2).cgColor)
-        g.beginTransparencyLayer(auxiliaryInfo: nil)
-        stub(g, f, blank: true)
-        g.endTransparencyLayer()
-        g.restoreGState()
-        // 흰 테두리를 두른 사진
-        g.saveGState()
-        atPhoto(g, p)
+    /// 흰 테두리를 두른 사진 한 장(기울이지 않은 것). 발권구에서 사진만 인쇄되어 나올 때 쓴다
+    static func photoImage(_ p: PhotoPlace, photo: UIImage?) -> UIImage {
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 3
+        fmt.opaque = false
+        return UIGraphicsImageRenderer(size: CGSize(width: p.w, height: p.h), format: fmt).image { ctx in
+            let g = ctx.cgContext
+            g.translateBy(x: p.w / 2, y: p.h / 2)
+            framedPhoto(g, p, photo: photo, shadow: false)
+        }
+    }
+
+    /// 사진 좌표계(가운데가 원점)에 흰 테두리를 두른 사진을 그린다
+    private static func framedPhoto(_ g: CGContext, _ p: PhotoPlace, photo: UIImage?, shadow: Bool) {
         let frame = CGRect(x: -p.w / 2, y: -p.h / 2, width: p.w, height: p.h)
         g.saveGState()
-        g.setShadow(offset: CGSize(width: 0, height: 2), blur: 4.8, color: UIColor(hex: 0x0F1115, alpha: 0.2).cgColor)
+        if shadow { g.setShadow(offset: CGSize(width: 0, height: 2), blur: 4.8, color: UIColor(hex: 0x0F1115, alpha: 0.2).cgColor) }
         g.addPath(UIBezierPath(roundedRect: frame, cornerRadius: 2).cgPath)
         g.setFillColor(UIColor.white.cgColor)
         g.fillPath()
@@ -149,6 +152,20 @@ enum KeptRenderer {
             UIGraphicsPopContext()
             g.restoreGState()
         }
+    }
+
+    static func drawBack(_ g: CGContext, _ f: Flight, photo: UIImage?) {
+        guard let p = f.photo else { stub(g, f, blank: true); return }
+        g.saveGState()
+        g.setShadow(offset: CGSize(width: 0, height: 2), blur: 4.8, color: UIColor(hex: 0x0F1115, alpha: 0.2).cgColor)
+        g.beginTransparencyLayer(auxiliaryInfo: nil)
+        stub(g, f, blank: true)
+        g.endTransparencyLayer()
+        g.restoreGState()
+        // 흰 테두리를 두른 사진
+        g.saveGState()
+        atPhoto(g, p)
+        framedPhoto(g, p, photo: photo, shadow: true)
         g.restoreGState()
         // 뒤에서는 안쪽 고리가 종이 뒤로 들어간다
         wire(g, p, hide: [CGRect(x: -6.1, y: -5, width: 11.2, height: 60.6)])

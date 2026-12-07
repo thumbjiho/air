@@ -69,10 +69,23 @@ final class AppModel {
     /// 원상복구(자라나기)와 비행 완료(베어 먹기)가 진행 중인 티켓
     var regrowing: String?
     var biting: String?
+    /// 앱을 열 때의 스플래시가 도는 중인지
+    var splashing = true
+    /// 처음 한 번 보는 시작 페이지
+    var intro = !UserDefaults.standard.bool(forKey: "introSeen")
+    /// 지금 떠 있는 코치마크와, 코치마크가 짚을 버튼들의 자리(화면 좌표)
+    var coach: Coach?
+    var coachFrames: [Coach: CGRect] = [:]
 
     init() {
         carId = store.flights.first?.id
         sim.app = self
+        // 안내가 생기기 전부터 쓰던 사람에게는 시작 페이지와 코치마크를 띄우지 않는다
+        if intro && !store.flights.isEmpty {
+            UserDefaults.standard.set(true, forKey: "introSeen")
+            intro = false
+            Coach.allCases.forEach { $0.markSeen() }
+        }
         // 첫 화면이 자리 잡은 뒤 한가할 때, 비행 화면의 창밖 그림을 미리 만들어 둔다
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self, self.screen != .sim else { return }
@@ -81,6 +94,34 @@ final class AppModel {
     }
 
     var centerFlight: Flight? { store.flight(carId) }
+
+    func finishIntro() {
+        UserDefaults.standard.set(true, forKey: "introSeen")
+        withAnimation(.easeOut(duration: 0.3)) { intro = false }
+    }
+
+    /// 지금 화면이 가만히 있을 때 띄울 만한, 아직 안 본 코치마크
+    var coachDue: Coach? {
+        guard !splashing, !intro, coach == nil, !busy, printing == nil, hopping == nil, confirm == nil, !screenOff, !dockOff, dockHold == nil else { return nil }
+        let c: Coach?
+        switch screen {
+        case .tickets:
+            if store.flights.isEmpty { c = .newTicket }
+            else if store.listMode == .carousel, let f = centerFlight, TimeCalc.ready(f), !f.kept { c = .checkIn }
+            else { c = nil }
+        case .make: c = draftIsNew ? .dice : nil
+        case .sim: c = nil
+        }
+        guard let c, !c.seen else { return nil }
+        return c
+    }
+
+    /// 코치마크를 닫거나 짚은 버튼을 눌렀으면 다시 띄우지 않는다
+    func coachDone(_ c: Coach? = nil) {
+        guard let cur = c ?? coach else { return }
+        cur.markSeen()
+        if coach == cur { withAnimation(.easeOut(duration: 0.2)) { coach = nil } }
+    }
 
     func ask(_ r: ConfirmRequest) { confirm = r }
 
@@ -261,19 +302,35 @@ final class AppModel {
         }
     }
 
-    /// 보관한 티켓에 사진을 끼우면, 사진이 든 뒷면이 발권구에서 인쇄되어 나와 제자리에 앉는다
+    /// 사진이 인쇄되어 나오는 중인 티켓. 사진이 제자리에 앉아 클립에 끼워지기 전까지 카드는 사진 없이 보인다
+    var pinning: String?
+    /// 고른 사진을 불러오는 중
+    var loadingPhoto = false
+
+    /// 보관한 티켓에 사진을 끼우면, 카드가 먼저 뒷면으로 돌아선 뒤 사진만 발권구에서 인쇄되어 나와 뒷면 제자리에 떨어지고 클립에 끼워진다
     func printPhoto(_ id: String) {
         guard printing == nil else { return }
-        // 앉은 뒤에는 사진 면이 보여야 하므로, 인쇄되는 동안 감춰 둔 카드를 미리 뒤집어 둔다
-        if store.flips[id] == nil { store.flips[id] = Bool.random() ? 180 : -180 }
-        hidden.insert(id)
         busy = true
-        printFace = .keptBack
-        printing = id
+        pinning = id
+        let turn = store.flips[id] == nil
+        if turn { withAnimation(flipCurve.animation(0.6)) { store.flips[id] = Bool.random() ? 180 : -180 } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (turn ? 0.55 : 0)) { [weak self] in
+            guard let self else { return }
+            self.printFace = .keptBack
+            self.printing = id
+        }
+    }
+
+    /// 인쇄된 사진이 제자리에 앉으면 클립이 끼워진 뒷면으로 바뀐다
+    func clipPhoto() {
+        guard pinning != nil else { return }
+        Haptics.tap(.rigid)
+        pinning = nil
     }
 
     func printed() {
         if let id = printing { hidden.remove(id) }
+        pinning = nil
         printing = nil
         busy = false
         swap = .plain

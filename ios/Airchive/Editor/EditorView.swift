@@ -5,13 +5,21 @@ struct EditorView: View {
     enum Tab: Hashable { case info, look }
     enum Side: Hashable { case from, to }
     enum Popup: Hashable { case depDate, depTime, arrDate, arrTime, dur }
+    /// 크게 띄워 넣는 글자 칸. 편명과 항공사, 출발과 도착 공항이 둘씩 짝을 이룬다
+    enum Key: Hashable {
+        case no, airline, from, to
+        var side: Side? { self == .from ? .from : self == .to ? .to : nil }
+        var pair: [Key] { self == .no || self == .airline ? [.no, .airline] : [.from, .to] }
+    }
 
     @Environment(AppModel.self) private var app
     @State private var tab: Tab = .info
     @State private var fromText = ""
     @State private var toText = ""
     @State private var popup: Popup?
-    @FocusState private var focus: Side?
+    @FocusState private var focus: Key?
+    /// 마지막으로 크게 넣던 칸. 닫히는 동안에도 그 칸을 그대로 보인다
+    @State private var lastKey: Key = .no
 
     private static let utc: Calendar = {
         var c = Calendar(identifier: .gregorian)
@@ -20,8 +28,8 @@ struct EditorView: View {
         return c
     }()
 
-    /// 비행시간이나 도착 일시를 넣는 동안에는 나머지를 모두 감추고, 넣는 값만 자판(또는 달력) 위 빈 곳 한가운데에 크게 띄운다
-    private var focusMode: Bool { popup == .dur || arrPicking }
+    /// 비행시간이나 도착 일시, 편명·항공사·공항을 넣는 동안에는 나머지를 모두 감추고, 넣는 값만 자판(또는 달력) 위 빈 곳에 크게 띄운다
+    private var focusMode: Bool { popup == .dur || arrPicking || focus != nil }
     private var arrPicking: Bool { popup == .arrDate || popup == .arrTime }
 
     var body: some View {
@@ -68,7 +76,7 @@ struct EditorView: View {
         // 무작위로 채우면 입력 칸의 글자도 따라 바뀐다
         .onChange(of: app.draft.from.code) { _, v in if focus != .from { fromText = v } }
         .onChange(of: app.draft.to.code) { _, v in if focus != .to { toText = v } }
-        .onChange(of: focus) { _, v in if v != nil { close() } }
+        .onChange(of: focus) { _, v in if let v { lastKey = v; close() } }
     }
 
     private var title: String {
@@ -101,19 +109,14 @@ struct EditorView: View {
         let f = app.draft
         Group {
         HStack(alignment: .top, spacing: 10) {
-            labeled("편명") {
-                field(text: Binding(get: { f.no }, set: { v in change { $0.no = String(v.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(7)) } }), placeholder: "KE081", caps: true)
-            }
-            labeled("항공사") {
-                field(text: Binding(get: { f.airline }, set: { v in change { $0.airline = String(v.prefix(20)) } }), placeholder: "대한항공")
-            }
+            labeled("편명") { textSlot(f.no, key: .no) }
+            labeled("항공사") { textSlot(f.airline, key: .airline) }
         }
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 labeled("출발 공항", required: true) { airportField(.from) }
                 labeled("도착 공항", required: true) { airportField(.to) }
             }
-            if let side = focus { suggestions(side) }
         }
         if custom(.from) { customFields(.from) }
         if custom(.to) { customFields(.to) }
@@ -163,6 +166,10 @@ struct EditorView: View {
             ZStack(alignment: .top) {
                 // 빈 곳을 누르면 닫힌다
                 Color.appBg.contentShape(Rectangle()).onTapGesture { hideKeyboard(); close() }
+                textBig
+                    .padding(.top, geo.size.height * 0.12)
+                    .opacity(focus != nil ? 1 : 0)
+                    .allowsHitTesting(focus != nil)
                 // 큰 숫자는 자판이든 달력이든 아래가 바뀌어도 늘 같은 높이에 둔다
                 VStack(spacing: 30) {
                     PillSegment(items: [(ArrivalMode.dur, "비행시간"), (ArrivalMode.arr, "도착 일시")],
@@ -174,9 +181,10 @@ struct EditorView: View {
                     .animation(.easeOut(duration: 0.2), value: arrPicking)
                 }
                 .padding(.top, geo.size.height * 0.17)
+                .opacity(focus == nil ? 1 : 0)
             }
             .overlay(alignment: .bottom) {
-                if focusMode {
+                if focusMode && focus == nil {
                     VStack(spacing: 0) {
                         HStack {
                             Spacer()
@@ -302,26 +310,107 @@ struct EditorView: View {
     }
 
     private func airportField(_ side: Side) -> some View {
-        let text = side == .from ? $fromText : $toText
-        return HStack(spacing: 6) {
-            TextField("", text: text, prompt: Text(side == .from ? "ICN, 서울" : "JFK, 뉴욕").foregroundStyle(Color.placeholder))
-                .ui(16, 22, .medium, .ink)
-                .textInputAutocapitalization(.characters)
-                .autocorrectionDisabled()
-                .focused($focus, equals: side)
-                .submitLabel(.done)
-                .onChange(of: text.wrappedValue) { _, v in typed(side, v) }
-            if focus != side, !airport(side).city.isEmpty {
-                Text(airport(side).city).ui(13, 18, .regular, .muted).lineLimit(1)
+        let a = airport(side)
+        return Button { focus = side == .from ? .from : .to } label: {
+            HStack(spacing: 6) {
+                if a.code.isEmpty {
+                    Text(Self.example(side == .from ? .from : .to)).ui(16, 22, .medium, .placeholder)
+                } else {
+                    Text(a.code).ui(16, 22, .medium, .ink)
+                    if !a.city.isEmpty { Text(a.city).ui(13, 18, .regular, .muted).lineLimit(1) }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 50)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.field))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(scale: 0.98))
+    }
+
+    // MARK: 글자 크게 넣기
+
+    private static func example(_ k: Key) -> String {
+        switch k {
+        case .no: "예: KE081"
+        case .airline: "예: 대한항공"
+        case .from: "예: ICN, 서울"
+        case .to: "예: JFK, 뉴욕"
+        }
+    }
+
+    private static func label(_ k: Key) -> String {
+        switch k {
+        case .no: "편명"
+        case .airline: "항공사"
+        case .from: "출발 공항"
+        case .to: "도착 공항"
+        }
+    }
+
+    /// 목록에 놓이는 작은 칸. 누르면 그 칸만 크게 띄워 넣는다
+    private func textSlot(_ value: String, key: Key) -> some View {
+        Button { focus = key } label: {
+            Text(value.isEmpty ? Self.example(key) : value)
+                .ui(16, 22, .medium, value.isEmpty ? .placeholder : .ink)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .frame(height: 50)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.field))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(scale: 0.98))
+    }
+
+    private func binding(_ k: Key) -> Binding<String> {
+        switch k {
+        case .no: Binding(get: { app.draft.no }, set: { v in change { $0.no = String(v.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(7)) } })
+        case .airline: Binding(get: { app.draft.airline }, set: { v in change { $0.airline = String(v.prefix(20)) } })
+        case .from: $fromText
+        case .to: $toText
+        }
+    }
+
+    /// 크게 넣는 화면: 짝지은 두 칸을 오가는 세그먼트, 큰 입력 칸, 그 아래 보조 줄(공항이면 찾은 공항 목록)
+    private var textBig: some View {
+        let key = focus ?? lastKey
+        return VStack(spacing: 26) {
+            PillSegment(items: key.pair.map { ($0, Self.label($0)) },
+                        selection: Binding(get: { key }, set: { focus = $0 }), fill: true)
+                .frame(width: 236)
+            ZStack {
+                // 네 칸을 모두 두어야 세그먼트로 바꿀 때 바로 그 칸에 자판이 붙는다. 보이는 건 지금 칸 하나다
+                ForEach([Key.no, .airline, .from, .to], id: \.self) { k in
+                    TextField("", text: binding(k), prompt: Text(Self.example(k)).foregroundStyle(Color.placeholder))
+                        .font(.system(size: k == .airline ? 34 : 44, weight: .semibold))
+                        .foregroundStyle(Color.ink)
+                        .multilineTextAlignment(.center)
+                        .textInputAutocapitalization(k == .airline ? .never : .characters)
+                        // 편명과 공항 코드는 영문으로 넣으므로 처음부터 영문 자판을 띄운다. 항공사는 한글로 쓸 수 있다
+                        .keyboardType(k == .airline ? .default : .asciiCapable)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .focused($focus, equals: k)
+                        .onChange(of: fromText) { _, v in if k == .from { typed(.from, v) } }
+                        .onChange(of: toText) { _, v in if k == .to { typed(.to, v) } }
+                        .opacity(k == key ? 1 : 0)
+                        .allowsHitTesting(k == key)
+                }
+            }
+            .frame(height: 64)
+            .padding(.horizontal, 24)
+            if let side = key.side {
+                suggestions(side).frame(maxWidth: 360).padding(.horizontal, 16)
+            } else {
+                Text(key == .no ? "영문과 숫자만, 7자까지" : "20자까지").ui(15, 20, .medium, .muted)
             }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 50)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.field))
     }
 
     private func typed(_ side: Side, _ raw: String) {
-        guard focus == side else { return }
+        guard focus?.side == side else { return }
         let v = raw.trimmingCharacters(in: .whitespaces)
         let ascii = !v.isEmpty && v.allSatisfy { $0.isASCII && $0.isLetter }
         change { f in
@@ -335,13 +424,16 @@ struct EditorView: View {
     }
 
     private func suggestions(_ side: Side) -> some View {
-        let found = Airports.find(side == .from ? fromText : toText)
+        // 자판 위 빈 곳에 들어가도록 다섯 개까지만 보인다. 반대편에 이미 고른 공항은 뺀다
+        let other = airport(side == .from ? .to : .from).code
+        let found = Array(Airports.find(side == .from ? fromText : toText).filter { $0.code != other }.prefix(5))
         return VStack(spacing: 0) {
             ForEach(found, id: \.code) { a in
                 Button {
                     if side == .from { fromText = a.code } else { toText = a.code }
                     change { if side == .from { $0.from = a } else { $0.to = a } }
-                    focus = nil
+                    // 출발 공항을 고르면 이어서 도착 공항을 넣는다
+                    focus = side == .from && app.draft.to.code.isEmpty ? .to : nil
                 } label: {
                     HStack(spacing: 10) {
                         Text(a.code).ui(15, 20, .bold, .ink).frame(width: 42, alignment: .leading)
@@ -367,7 +459,7 @@ struct EditorView: View {
             }
             labeled("\(name) 타임존", required: true) {
                 field(text: Binding(get: { a.tz }, set: { v in change { if side == .from { $0.from.tz = v } else { $0.to.tz = v } } }),
-                      placeholder: side == .from ? "Asia/Seoul" : "America/New_York")
+                      placeholder: side == .from ? "예: Asia/Seoul" : "예: America/New_York")
             }
         }
     }

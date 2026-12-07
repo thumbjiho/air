@@ -34,6 +34,8 @@ struct TicketCardView: View {
 
     var body: some View {
         let h = width * TicketRenderer.H / TicketRenderer.W
+        // 사진이 인쇄되어 나오는 동안에는 아직 끼우지 않은 것처럼 그린다
+        let flight = app.pinning == self.flight.id ? self.flight.withoutPhoto : self.flight
         Image(uiImage: TicketRenderer.image(flight, flight.kept ? .keptFront : .front))
             .resizable()
             .frame(width: width, height: h)
@@ -44,6 +46,10 @@ struct TicketCardView: View {
             })
             .onChange(of: flip) { lean = Double.random(in: -0.3...0.3) }
     }
+}
+
+extension Flight {
+    var withoutPhoto: Flight { var f = self; f.photo = nil; return f }
 }
 
 /// 카드를 뒤집을 때 쓰는 가감속

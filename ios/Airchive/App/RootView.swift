@@ -35,6 +35,23 @@ struct RootView: View {
                     // 발권구는 진짜 아일랜드 위에 겹쳐 있으므로 흐릿하게 나타나면 두 겹으로 보인다. 화면 전환에 묻어 서서히 나타나지 않게 한다
                     .transition(.identity)
             }
+            if app.loadingPhoto {
+                LoadingOverlay(text: "사진을 불러오는 중").zIndex(9)
+            }
+            if let c = app.coach, let r = app.coachFrames[c] {
+                CoachOverlay(coach: c, target: r) { app.coachDone() }
+                    .transition(.opacity)
+                    .zIndex(8)
+            }
+            if app.intro && !app.splashing {
+                IntroView { app.finishIntro() }
+                    .transition(.opacity)
+                    .zIndex(11)
+            }
+            if app.splashing {
+                SplashView { app.splashing = false }
+                    .zIndex(12)
+            }
             if let r = app.confirm {
                 ConfirmOverlay(request: r) { yes in
                     app.confirm = nil
@@ -44,9 +61,18 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: app.confirm?.id)
+        .animation(.easeOut(duration: 0.18), value: app.loadingPhoto)
         // 발권구가 아일랜드에서 양옆으로 넓어지면 상태 막대의 시계와 배터리 위로 겹친다.
         // 상태 막대는 앱보다 위층이라 덮을 수 없으므로, 시스템 아일랜드가 넓어질 때처럼 잠시 숨긴다
-        .statusBarHidden(app.printing != nil)
+        .statusBarHidden(app.printing != nil || app.splashing)
+        // 화면이 가만히 자리 잡은 뒤에 아직 안 본 안내를 띄운다
+        .task(id: app.coachDue) {
+            guard let c = app.coachDue else { return }
+            try? await Task.sleep(for: .seconds(0.6))
+            guard app.coachDue == c, app.coachFrames[c] != nil else { return }
+            Haptics.tap(.soft)
+            withAnimation(.easeOut(duration: 0.25)) { app.coach = c }
+        }
         // 불을 끄면 상태 막대의 글자도 밝아진다
         .preferredColorScheme(night ? .dark : .light)
     }
@@ -119,6 +145,7 @@ struct DockView: View {
             if app.draftIsNew {
                 Button {
                     Haptics.tap()
+                    app.coachDone(.dice)
                     withAnimation(Bezier.pop.animation(0.42)) { diceTurn += 180 }
                     var f = app.draft
                     Store.randomize(&f)
@@ -127,6 +154,7 @@ struct DockView: View {
                     AppIcon.dice.view(22).foregroundStyle(Color.ink).rotationEffect(.degrees(diceTurn)).glassCircle()
                 }
                 .buttonStyle(PressStyle(scale: 0.92))
+                .coachTarget(.dice)
             } else {
                 Button {
                     app.deleteEditing()
@@ -146,13 +174,15 @@ struct DockView: View {
         switch app.dock {
         case .tickets:
             if store.flights.isEmpty {
-                big("새 티켓 만들기", bg: .ink, fg: .white) { app.newTicket() }
+                big("새 티켓 만들기", bg: .ink, fg: .white) { app.coachDone(.newTicket); app.newTicket() }
+                    .coachTarget(.newTicket)
             } else if store.listMode == .grid {
                 big("모두 뒤집기", bg: .field, fg: .ink) { flipAll() }
             } else {
                 let f = app.centerFlight, ok = f.map { TimeCalc.ready($0) } ?? false, kept = f?.kept ?? false
                 let theme = f.map { TicketTheme.of($0.color) }
-                big("체크인", bg: theme.map { Color(uiColor: $0.card) } ?? .ink, fg: theme.map { Color(uiColor: $0.text) } ?? .white) { app.checkIn() }
+                big("체크인", bg: theme.map { Color(uiColor: $0.card) } ?? .ink, fg: theme.map { Color(uiColor: $0.text) } ?? .white) { app.coachDone(.checkIn); app.checkIn() }
+                    .coachTarget(.checkIn)
                     .disabled(!ok)
                     .away(kept)
             }
@@ -312,6 +342,12 @@ struct PrintOverlay: View {
     @State private var placed = false
     /// 바닥에 닿은 뒤 살짝 튀어 오르는 높이
     @State private var lift: CGFloat = 0
+    /// 사진만 인쇄할 때 나오는 종이. 매 프레임 다시 그리지 않도록 한 번만 그려 둔다
+    @State private var sheet: UIImage?
+    /// 사진만 인쇄하는지. 사진이 앉아 클립에 끼워진 뒤에도 끝까지 같은 모습을 유지하도록 처음에 정해 둔다
+    @State private var photoMode = false
+    /// 사진이 클립에 끼워져 카드가 직접 그리게 되었는지. 그 뒤로는 위에 겹친 종이를 치워 클립이 가려지지 않게 한다
+    @State private var clipped = false
 
     /// 발권구가 열리면 아일랜드 아래로 이만큼 두꺼워진다
     private static let depth: CGFloat = 46
@@ -346,16 +382,35 @@ struct PrintOverlay: View {
                         .frame(width: open ? max(island.width, min(372, geo.size.width - 16)) : island.width, height: slotH)
                         .position(x: island.midX, y: island.minY + slotH / 2)
                 }
-                Image(uiImage: TicketRenderer.image(flight, app.printFace, photo: app.store.photo(flight.photo?.id)))
-                    .resizable()
-                    .frame(width: w, height: h)
-                    .offset(x: target.minX, y: y)
-                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-                    // 종이는 아일랜드 아래 끝 선 아래로만 보인다. 그림자 없이, 내려앉은 뒤의 목록 카드와 같은 모습으로 나온다
-                    .mask(alignment: .top) { Rectangle().padding(.top, slotY) }
+                if photoMode, let p = flight.photo {
+                    // 사진만 곧게 인쇄되어 나온 뒤, 뒷면으로 돌아선 카드의 제자리로 떨어지며 기울어 앉는다
+                    let fit = w / TicketRenderer.W, pw = p.w * fit, ph = p.h * fit
+                    let landing = CGPoint(x: target.minX + p.cx * fit, y: target.minY + p.cy * fit)
+                    let mid = placed ? CGPoint(x: landing.x, y: landing.y + lift) : CGPoint(x: island?.midX ?? geo.size.width / 2, y: slotY - ph / 2 + ph * out)
+                    Image(uiImage: sheet ?? UIImage())
+                        .resizable()
+                        .frame(width: pw, height: ph)
+                        .rotationEffect(.degrees(placed ? p.rot : 0))
+                        .position(mid)
+                        .opacity(clipped ? 0 : 1)
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                        .mask(alignment: .top) { Rectangle().padding(.top, slotY) }
+                } else {
+                    Image(uiImage: TicketRenderer.image(flight, app.printFace, photo: app.store.photo(flight.photo?.id)))
+                        .resizable()
+                        .frame(width: w, height: h)
+                        .offset(x: target.minX, y: y)
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                        // 종이는 아일랜드 아래 끝 선 아래로만 보인다. 그림자 없이, 내려앉은 뒤의 목록 카드와 같은 모습으로 나온다
+                        .mask(alignment: .top) { Rectangle().padding(.top, slotY) }
+                }
             }
         }
         .task {
+            if app.pinning == flight.id, let p = flight.photo {
+                photoMode = true
+                sheet = KeptRenderer.photoImage(p, photo: app.store.photo(p.id))
+            }
             withAnimation(Bezier.out.animation(0.32)) { open = true }
             try? await Task.sleep(for: .seconds(0.34))
             Haptics.tap(.soft)
@@ -377,6 +432,11 @@ struct PrintOverlay: View {
             try? await Task.sleep(for: .seconds(0.09))
             withAnimation(Bezier(0.5, 0, 0.8, 0.4).animation(0.09)) { lift = 0 }
             try? await Task.sleep(for: .seconds(0.12))
+            // 사진이 다 앉으면 바로 클립이 끼워진다
+            if photoMode {
+                app.clipPhoto()
+                clipped = true
+            }
             // 티켓이 다 앉은 다음에야 발권구가 아일랜드로 줄어든다
             withAnimation(Bezier.out.animation(0.34)) { open = false }
             try? await Task.sleep(for: .seconds(0.36))
