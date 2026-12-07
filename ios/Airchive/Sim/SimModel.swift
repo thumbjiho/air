@@ -19,8 +19,10 @@ final class SimModel {
     /// 남은 비행시간(초)
     var remaining = 0
     var arrived = false
-    /// 창밖 풍경을 다시 그릴 때마다 올라간다
+    /// 벽, 덮개, 조명을 다시 그릴 때마다 올라간다
     var frame = 0
+    /// 창밖 풍경(GPU)을 다시 그릴 때마다 올라간다. 비행 중에는 매 프레임
+    var skyFrame = 0
     /// 남은 조각이 바라보는 각도(도)
     var gazeX = 0.0
     var gazeY = 0.0
@@ -33,8 +35,11 @@ final class SimModel {
     /// 출발에서 도착까지의 진행률
     @ObservationIgnored var progress = 0.0
     @ObservationIgnored var drift = 0.0
-    /// 조명이 꺼진 정도(0~1)
+    /// 조명이 꺼진 정도(0~1). 화면의 다른 것들(배경, 단추, 티켓)과 같은 곡선(easeInOut 0.9초)으로 바뀐다
     @ObservationIgnored var dim = 0.0
+    /// dim이 곡선을 따라가기 전의 시간 진행(0~1)
+    @ObservationIgnored private var dimT = 0.0
+    private static let dimCurve = Bezier(0.42, 0, 0.58, 1)
     @ObservationIgnored var shades = [0.0, 0.0, 0.0]
     @ObservationIgnored var shadeGoals = [0.0, 0.0, 0.0]
     @ObservationIgnored var boxes: [CGRect] = []
@@ -43,8 +48,8 @@ final class SimModel {
     @ObservationIgnored private var last: CFTimeInterval = 0
     /// 비행 진행은 벽시계로 잰다. 화면을 끄거나 앱을 내려 둔 동안에도 비행은 흘러가야 한다
     @ObservationIgnored private var wall: Date?
-    /// 구름을 마지막으로 다시 그린 뒤 흐른 시간(초)
-    @ObservationIgnored private var sky = 0.0
+    /// 벽으로 번지는 빛을 마지막으로 다시 그린 뒤 흐른 시간(초)
+    @ObservationIgnored private var glowAge = 0.0
     /// 손가락으로 끄는 동안에는 기기 기울기 대신 손가락을 바라본다
     @ObservationIgnored var dragging = false
 
@@ -63,7 +68,25 @@ final class SimModel {
         time = try? TimeCalc.compute(g)
         reset()
         dim = lightsOff ? 1 : 0
+        dimT = dim
         start()
+    }
+
+    /// 창밖을 보이지 않는 작은 그림판에 한 번 그려 그림 저장소를 채운다.
+    /// 벽과 유리 테두리, 낟알, 구름 무늬는 처음 그릴 때만 크게 드는데(수십 ms), 비행 화면이 뜨는 순간 이걸 치르면
+    /// 티켓이 날아가다 멈칫한다. 앱을 켜고 한가할 때 미리 치러 둔다
+    func prewarm() {
+        let f = flight
+        let from = f.flatMap { Airports.coordinate($0.from.code) } ?? (lat: 37.46, lon: 126.44)
+        let to = f.flatMap { Airports.coordinate($0.to.code) } ?? (lat: 35.77, lon: 140.39)
+        let state = Cabin.state(from: GeoPoint(lat: from.lat, lon: from.lon), to: GeoPoint(lat: to.lat, lon: to.lon),
+                                dep: Double(time?.dep ?? 0), arr: Double(time?.arr ?? 60), p: progress)
+        let size = CGSize(width: 1100, height: 500), d = lightsOff ? 1.0 : 0.0
+        _ = UIGraphicsImageRenderer(size: size).image { ctx in
+            Cabin.drawBack(in: ctx.cgContext, size: size, state: state, dim: d, shades: shades)
+            Cabin.drawOver(in: ctx.cgContext, size: size, dim: d, shades: shades)
+        }
+        _ = Cabin.cloudMask
     }
 
     func unload() {
@@ -85,6 +108,7 @@ final class SimModel {
         stubFlip = nil
         gazeX = 0; gazeY = 0; gazeGoal = .zero
         remaining = (time?.min ?? 0) * 60
+        skyFrame &+= 1
         frame += 1
         CabinNoise.shared.set(false)
         FlightActivity.end()
@@ -99,9 +123,16 @@ final class SimModel {
         stubRot = Double.random(in: -3.5...3.5) + (Bool.random() ? 1.5 : -1.5)
         stage = .fly
         progress = 0
+        skyFrame &+= 1
         playing = true
-        syncSideEffects()
-        if let flight, let time { FlightActivity.start(flight, time, state: activityState()) }
+        // 소리를 처음 켜면 소음을 만들고 오디오 엔진을 띄우느라, 라이브 액티비티는 시스템에 요청하느라 잠깐 멈칫한다.
+        // 뜯긴 조각이 떨어지는 동안 끊기지 않게, 다 떨어진 뒤에 시작한다
+        let id = flightId
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+            guard let self, self.flightId == id, self.stage == .fly, !self.arrived else { return }
+            self.syncSideEffects()
+            if let flight = self.flight, let time = self.time { FlightActivity.start(flight, time, state: self.activityState()) }
+        }
     }
 
     func togglePlay() {
@@ -175,9 +206,11 @@ final class SimModel {
                 syncSideEffects()
                 FlightActivity.update(activityState())
             }
-            // 구름은 천천히 흐르므로 1/20초에 한 번만 다시 그린다. 프레임 수로 세면 120Hz 화면에서 두 배로 그리게 된다
-            sky += dt
-            if sky >= 1.0 / 20 || progress >= 1 { sky = 0; redraw = true }
+            // 풍경은 GPU가 그리므로 매 프레임 흘려 보낸다
+            skyFrame &+= 1
+            // 벽으로 번지는 빛(불 꺼졌을 때)은 하늘색을 따라 천천히 바뀌므로 가끔만 다시 그린다
+            glowAge += dt
+            if (glowAge >= 0.5 && dim > 0) || progress >= 1 { glowAge = 0; redraw = true }
         }
 
         // 창 덮개: 목표만 바꾸고, 실제 높이는 매 프레임 목표를 향해 따라간다
@@ -187,18 +220,19 @@ final class SimModel {
             if abs(d) > 0.002 { shades[k] += d * follow; redraw = true } else if shades[k] != shadeGoals[k] { shades[k] = shadeGoals[k]; redraw = true }
         }
 
-        // 조명: 배경과 같은 빠르기(0.9초)로 서서히 따라간다
+        // 조명: 배경, 단추와 같은 빠르기(0.9초), 같은 곡선으로 따라간다
         let goal = lightsOff ? 1.0 : 0.0
-        if dim != goal {
+        if dimT != goal {
             let s = dt / 0.9
-            dim = goal > dim ? min(goal, dim + s) : max(goal, dim - s)
+            dimT = goal > dimT ? min(goal, dimT + s) : max(goal, dimT - s)
+            dim = Self.dimCurve(dimT)
             redraw = true
         }
         if redraw { frame &+= 1 }
 
         // 남은 조각은 기기를 기울인 쪽(또는 손가락이 있는 쪽)을 바라본다
         if stage == .fly {
-            if !dragging { gazeGoal = CGPoint(x: Motion.shared.x * 22, y: -Motion.shared.y * 16) }
+            if !dragging { gazeGoal = app?.store.tiltOn ?? true ? CGPoint(x: Motion.shared.x * 22, y: -Motion.shared.y * 16) : .zero }
             let k = 1 - pow(0.84, dt * 60)
             let nx = gazeX + (Double(gazeGoal.x) - gazeX) * k, ny = gazeY + (Double(gazeGoal.y) - gazeY) * k
             if abs(nx - gazeX) > 0.01 || abs(ny - gazeY) > 0.01 { gazeX = nx; gazeY = ny }

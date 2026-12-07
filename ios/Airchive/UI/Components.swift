@@ -52,9 +52,10 @@ struct GlassCircle: ViewModifier {
     func body(content: Content) -> some View {
         content
             .frame(width: size, height: size)
+            // 재질(material)은 화면의 밝음/어둠 설정을 따라 한순간에 바뀌어, 불을 끄고 켤 때 테두리와 면이 따로 바뀌어 보였다.
+            // 단추 뒤는 늘 민무늬 배경이라 재질 대신 그 위에 얹었을 때와 같은 색을 직접 칠해, 면과 테두리가 함께 섞여 가며 바뀐다
             .background {
-                Circle().fill(.ultraThinMaterial)
-                Circle().fill(dark ? Color(hex: 0x282A34, alpha: 0.8) : Color(hex: 0xF6F7F9, alpha: 0.7))
+                Circle().fill(dark ? Color(hex: 0x28292F) : Color(hex: 0xEEEFF1))
                 Circle().strokeBorder(dark ? Color.white.opacity(0.1) : Color.white.opacity(0.85), lineWidth: 1)
             }
             .shadow(color: Color(hex: 0x0F1115, alpha: dark ? 0.4 : 0.16), radius: 14, y: 8)
@@ -92,11 +93,12 @@ struct MiniButton: View {
 
 /// 선으로 그린 작은 아이콘들
 enum AppIcon {
-    case pen, download, photo, more, trash, dice, back, close, plus, reset, play, pause, grid, cards, sound, mute, moon, plane
+    case pen, gyro, download, photo, more, trash, dice, back, close, plus, reset, play, pause, grid, cards, sound, mute, moon, plane
 
     @ViewBuilder
     func view(_ size: CGFloat) -> some View {
         switch self {
+        case .gyro: Image(systemName: "gyroscope").font(.system(size: size * 0.95, weight: .semibold))
         case .pen: Image(systemName: "pencil").font(.system(size: size * 0.95, weight: .semibold))
         case .download: Image(systemName: "arrow.down.to.line").font(.system(size: size * 0.9, weight: .semibold))
         case .photo: Image(systemName: "photo").font(.system(size: size * 0.9, weight: .semibold))

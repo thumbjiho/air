@@ -19,6 +19,8 @@ final class Store {
     var seat: Seat = .left { didSet { save() } }
     var lightsOff = false { didSet { save() } }
     var noiseOn = false { didSet { save() } }
+    /// 기기를 기울이면 티켓이 따라 기우는지
+    var tiltOn = true { didSet { save() } }
 
     private struct Saved: Codable {
         var flights: [Flight]
@@ -27,6 +29,8 @@ final class Store {
         var seat: Seat
         var lightsOff: Bool
         var noiseOn: Bool
+        /// 나중에 더한 설정이라 예전 파일에는 없다
+        var tiltOn: Bool?
     }
 
     @ObservationIgnored private var loading = false
@@ -43,7 +47,7 @@ final class Store {
     init() {
         loading = true
         if let data = try? Data(contentsOf: Self.file), let s = try? JSONDecoder().decode(Saved.self, from: data) {
-            flights = s.flights; flips = s.flips; listMode = s.listMode; seat = s.seat; lightsOff = s.lightsOff; noiseOn = s.noiseOn
+            flights = s.flights; flips = s.flips; listMode = s.listMode; seat = s.seat; lightsOff = s.lightsOff; noiseOn = s.noiseOn; tiltOn = s.tiltOn ?? true
         }
         loading = false
         // 티켓이 가리키지 않는 사진은 지운다
@@ -56,7 +60,7 @@ final class Store {
 
     private func save() {
         guard !loading else { return }
-        let s = Saved(flights: flights, flips: flips.filter { k, _ in flights.contains { $0.id == k } }, listMode: listMode, seat: seat, lightsOff: lightsOff, noiseOn: noiseOn)
+        let s = Saved(flights: flights, flips: flips.filter { k, _ in flights.contains { $0.id == k } }, listMode: listMode, seat: seat, lightsOff: lightsOff, noiseOn: noiseOn, tiltOn: tiltOn)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: Self.file, options: .atomic) }
     }
 

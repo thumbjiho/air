@@ -11,7 +11,7 @@ struct GeoPoint { var lat: Double; var lon: Double }
    하늘은 실제 비행을 따른다: 대권 항로 위의 위치와 그 시각의 해 높이·방향으로 낮, 노을, 밤과 해가 보이는 쪽을 정한다. */
 enum Cabin {
     /// 비행 상태: 고도(0 지상 ~ 1 순항), 눈에 보이는 지평선 위로 해가 떠 있는 정도(e, 도), 해가 기수에서 어느 쪽인지(rel, 오른쪽이 +)
-    struct FlightState { var high, climb, sink, e, rel: Double; var moving: Bool }
+    struct FlightState: Equatable { var high, climb, sink, e, rel: Double; var moving: Bool }
 
     private typealias V = SIMD3<Double>
     private struct Box { var x, y, w, h: Double }
@@ -144,7 +144,8 @@ enum Cabin {
     }
     // 캔버스의 그림자는 변환을 따르지 않고 기기 픽셀로 잡힌다. UIKit 컨텍스트의 그림자는 pt 단위라 배율로 나눈다
     private static func shadow(_ g: CGContext, _ dy: Double, _ blur: Double, _ color: CGColor) {
-        let s = dpr
+        // 화면 밖 그림판(layer)에 그릴 때는 그림판의 픽셀로 잡는다
+        let s = layerScale == nil ? dpr : 1
         g.setShadow(offset: CGSize(width: 0, height: dy / s), blur: blur / s, color: color)
     }
 
@@ -316,8 +317,11 @@ enum Cabin {
             (0, rgb(b.hor, 0)), (0.5, rgb(mix(b.hor, white, 0.3 * b.day), 0.55)), (1, rgb(b.hor, 0)),
         ])
         g.restoreGState()
+    }
 
-        // 가장자리 어둠과 필름 낟알
+    /// 가장자리 어둠과 필름 낟알. 풍경이 흘러도 그대로라 한 번만 선명하게 그려 두고 풍경 위에 덮는다
+    private static func film(_ g: CGContext, _ box: Box) {
+        let x = box.x, y = box.y, w = box.w, h = box.h
         fillRadial(g, CGRect(x: x, y: y, width: w, height: h), CGPoint(x: x + w / 2, y: y + h * 0.5), min(w, h) * 0.3, hypot(w, h) * 0.62, [
             (0, rgb(V(6, 8, 20), 0)), (1, rgb(V(6, 8, 20), 0.38)),
         ])
@@ -342,60 +346,91 @@ enum Cabin {
         g.restoreGState()
     }
 
-    /* 실제 비행기 창: 벽 패널, 안으로 한 단 들어간 턱, 유리 순서로 쌓는다 */
-    private static func pane(_ g: CGContext, _ q: Pane, _ shot: CGImage?, _ vbox: Box, _ dim: Double) {
-        let x = q.box.x, y = q.box.y, w = q.box.w, h = q.box.h, R = q.rim, r2 = R * 0.47, d = dim.isNaN ? 0 : clamp(dim)
-        // 불을 켠 색과 끈 색 사이를 d만큼 섞는다. 조명이 서서히 바뀌는 동안 창틀도 함께 바뀐다
-        func tone(_ a: V, _ b: V, _ aa: Double = 1, _ ba: Double = 1) -> CGColor { rgb(mix(a, b, d), aa + (ba - aa) * d) }
+    /* 실제 비행기 창: 벽 패널, 안으로 한 단 들어간 턱, 유리 순서로 쌓는다.
+       덮개가 움직이는 동안에도 벽과 턱(back), 유리 가장자리(top)는 그대로이므로 따로 그려 두고, 매번은 유리 안(glass)만 그린다 */
+    private static func tone(_ a: V, _ b: V, _ d: Double, _ aa: Double = 1, _ ba: Double = 1) -> CGColor { rgb(mix(a, b, d), aa + (ba - aa) * d) }
+    private static func dimOf(_ dim: Double) -> Double { dim.isNaN ? 0 : clamp(dim) }
+
+    private static func paneBack(_ g: CGContext, _ q: Pane, _ dim: Double) {
+        let y = q.box.y, h = q.box.h, R = q.rim, r2 = R * 0.47, d = dimOf(dim)
         func path(_ o: Double) { poly(g, grow(q.pts, o), q.r + o) }
         func down(_ a: CGColor, _ b: CGColor) { linear(g, y - R, y + h + R, [(0, a), (1, b)]) }
-        func stroke(_ o: Double, _ color: CGColor) { path(o); g.setLineWidth(1); g.setStrokeColor(color); g.strokePath() }
-
         // 벽 패널: 부드럽게 떠 있고 위쪽 모서리가 빛을 받는다. 그림자는 불투명한 면으로 먼저 깔고 그 위에 그라데이션을 채운다
-        let wallTop = tone(white, V(48, 51, 61)), wallBottom = tone(V(231, 233, 238), V(27, 29, 36))
-        g.saveGState(); shadow(g, 8, 22, tone(V(30, 40, 64), V(0, 0, 0), 0.15, 0.5))
+        let wallTop = tone(white, V(48, 51, 61), d), wallBottom = tone(V(231, 233, 238), V(27, 29, 36), d)
+        g.saveGState(); shadow(g, 8, 22, tone(V(30, 40, 64), V(0, 0, 0), d, 0.15, 0.5))
         path(R); g.setFillColor(wallBottom); g.fillPath(); g.restoreGState()
         g.saveGState(); path(R); g.clip(); down(wallTop, wallBottom); g.restoreGState()
         g.saveGState(); path(R - 0.5); g.setLineWidth(1); g.replacePathWithStrokedPath(); g.clip()
         down(rgb(white, 0.95 - 0.79 * d), rgb(white, 0.2 - 0.17 * d)); g.restoreGState()
         // 턱: 위가 어둡고 아래가 밝아 안으로 들어가 보인다
-        g.saveGState(); path(r2); g.clip(); down(tone(V(205, 209, 218), V(15, 16, 21)), tone(V(244, 245, 248), V(42, 45, 54))); g.restoreGState()
-        stroke(r2, rgb(V(20, 28, 50), 0.07))
+        g.saveGState(); path(r2); g.clip(); down(tone(V(205, 209, 218), V(15, 16, 21), d), tone(V(244, 245, 248), V(42, 45, 54), d)); g.restoreGState()
+        path(r2); g.setLineWidth(1); g.setStrokeColor(rgb(V(20, 28, 50), 0.07)); g.strokePath()
+    }
 
-        g.saveGState(); path(0); g.clip()
+    private static func paneGlass(_ g: CGContext, _ q: Pane, _ shot: CGImage?, _ grainy: CGImage?, _ vbox: Box, _ dim: Double) {
+        let x = q.box.x, y = q.box.y, w = q.box.w, h = q.box.h, d = dimOf(dim)
+        g.saveGState(); poly(g, q.pts, q.r); g.clip()
         // 풍경은 창마다 다시 그리지 않고, 한 번 그려 둔 그림에서 이 창에 해당하는 자리만 비춘다
         if let shot = shot { image(g, shot, vbox.x, vbox.y, vbox.w, vbox.h) }
+        if let grainy = grainy { image(g, grainy, vbox.x, vbox.y, vbox.w, vbox.h) }
         // 덮개: 평소에는 맨 위에 조금만 내려와 있고, 닫으면(shade 0~1) 창 아래까지 내려온다
         let sh = h * (0.075 + 0.925 * clamp(q.shade))
         fillLinear(g, CGRect(x: x, y: y, width: w, height: sh), y + sh - h * 0.3, y + sh, [
-            (0, tone(V(228, 231, 236), V(35, 37, 45))), (1, tone(V(246, 247, 249), V(52, 55, 65))),
+            (0, tone(V(228, 231, 236), V(35, 37, 45), d)), (1, tone(V(246, 247, 249), V(52, 55, 65), d)),
         ])
         fillLinear(g, CGRect(x: x, y: y + sh, width: w, height: 9), y + sh, y + sh + 9, [(0, rgb(V(8, 12, 30), 0.26)), (1, rgb(V(8, 12, 30), 0))])
-        g.setFillColor(tone(V(20, 26, 44), white, 0.16, 0.14))
+        g.setFillColor(tone(V(20, 26, 44), white, d, 0.16, 0.14))
         g.addPath(CGPath(roundedRect: CGRect(x: x + w / 2 - w * 0.07, y: y + sh - 6, width: w * 0.14, height: 2.6), cornerWidth: 1.3, cornerHeight: 1.3, transform: nil))
         g.fillPath()
+        g.restoreGState()
+    }
+
+    private static func paneTop(_ g: CGContext, _ q: Pane) {
+        let x = q.box.x, y = q.box.y, w = q.box.w, h = q.box.h
+        func path() { poly(g, q.pts, q.r) }
+        g.saveGState(); path(); g.clip()
         // 유리 가장자리의 그늘과 아래쪽 숨구멍
         g.saveGState(); shadow(g, 2, 12, rgb(V(6, 10, 26), 0.5))
-        path(0); g.setLineWidth(4); g.setStrokeColor(rgb(V(6, 10, 26), 0.3)); g.strokePath(); g.restoreGState()
+        path(); g.setLineWidth(4); g.setStrokeColor(rgb(V(6, 10, 26), 0.3)); g.strokePath(); g.restoreGState()
         dot(g, x + w / 2, y + h - 9, 1.2, rgb(white, 0.6))
         g.restoreGState()
-        stroke(0, rgb(V(10, 16, 34), 0.3))
+        path(); g.setLineWidth(1); g.setStrokeColor(rgb(V(10, 16, 34), 0.3)); g.strokePath()
     }
+
+    // MARK: 미리 그려 두는 그림
+
+    /// 화면 밖 그림판에 그리는 중이면 그 배율
+    private static var layerScale: Double?
+
+    /// rect 자리(pt)를 덮는 투명 그림판에 그린다. 그리는 좌표는 화면과 같다
+    private static func layer(_ rect: CGRect, _ draw: (CGContext) -> Void) -> CGImage? {
+        let k = dpr, bw = Int((rect.width * k).rounded(.up)), bh = Int((rect.height * k).rounded(.up))
+        guard bw > 0, bh > 0, let c = bitmap(bw, bh) else { return nil }
+        c.translateBy(x: 0, y: CGFloat(bh)); c.scaleBy(x: CGFloat(k), y: CGFloat(-k)); c.translateBy(x: -rect.minX, y: -rect.minY)
+        layerScale = k
+        draw(c)
+        layerScale = nil
+        return c.makeImage()
+    }
+
+    private struct ShotKey: Equatable { var w, h: Int; var st: FlightState; var side, drift: Double }
+    /// 벽과 턱은 불이 켜졌을 때(0)와 꺼졌을 때(1) 두 장만 그려 두고, 그 사이는 두 장을 섞는다.
+    /// 벽의 색과 그림자는 dim에 따라 곧게 섞이는 색이라 두 장을 섞어도 같은 그림이 되고, 불을 끄고 켜는 동안 매 프레임 다시 그리지 않아도 된다
+    private static var backCache: (rect: CGRect, lit: CGImage?, off: CGImage?)?
+    private static var topCache: (key: CGRect, img: CGImage)?
+    private static var shotCache: (key: ShotKey, img: CGImage)?
+    private static var filmCache: (key: CGRect, img: CGImage)?
+    /// 풍경을 그리는 배율. 구름과 하늘은 원래 부드러워 낮은 배율로 그려 늘려도 티가 나지 않는다.
+    /// 비행 중에는 1/20초마다 풍경을 새로 그리므로, 픽셀 수가 곧 프레임이 떨어지는 정도다
+    private static let shotScale = 1.0
 
     // MARK: 화면 전체
 
     // 창 셋에 걸친 풍경을 담는 화면 밖 그림판
     private static var shotCtx: CGContext?
 
-    /// 좌상단 원점, y가 아래로 자라는 CGContext(UIKit 좌표, 이미 화면 배율이 적용된 상태)에 size(기본 1100x500pt) 크기로 그린다.
-    /// 벽은 칠하지 않고 투명 바탕 위에 창 셋만 그린다. 창 셋의 자리(유리 영역 box)를 돌려준다.
-    /// shades는 창마다 덮개가 닫힌 정도 0...1, dim은 기내 조명이 꺼진 정도 0...1
-    @discardableResult
-    static func draw(in g: CGContext, size: CGSize, state: FlightState, seatRight: Bool, drift: Double,
-                     dim: Double, shades: [Double], cy: CGFloat = 240, ww: CGFloat = 243, gap: CGFloat = 96) -> [CGRect] {
-        let st = state, s = dpr, W = Double(size.width), H = Double(size.height), side: Double = seatRight ? 1 : -1
-        g.clear(CGRect(x: 0, y: 0, width: W, height: H))
-
+    /// 창 셋의 자리. v는 셋에 걸친 유리 영역, area는 벽 그림자까지 넉넉히 잡은 자리
+    private static func panes(_ W: Double, _ H: Double, _ shades: [Double], _ cy: CGFloat, _ ww: CGFloat, _ gap: CGFloat) -> (v: Box, panes: [Pane], area: CGRect) {
         // 작은 창 셋이 나란히 놓인다. 풍경은 창마다 따로가 아니라 셋에 걸쳐 하나로 이어진다
         let n = 3, pw = ww != 0 ? Double(ww) : 90, pg = gap != 0 ? Double(gap) : 30, wh = pw * 1.38
         let total = Double(n) * pw + Double(n - 1) * pg, x0 = W / 2 - total / 2, y0 = cy != 0 ? Double(cy) - wh / 2 : 104
@@ -406,25 +441,150 @@ enum Cabin {
             panes.append(Pane(pts: [CGPoint(x: x, y: y0), CGPoint(x: x + pw, y: y0), CGPoint(x: x + pw, y: y0 + wh), CGPoint(x: x, y: y0 + wh)],
                               r: pw * 0.46, rim: floor(pw * 0.12 + 0.5), box: Box(x: x, y: y0, w: pw, h: wh), shade: shade))
         }
+        return (v, panes, CGRect(x: v.x, y: v.y, width: v.w, height: v.h).insetBy(dx: -72, dy: -72))
+    }
 
-        // 풍경을 화면 밖 그림판에 한 번만 그린다
-        let bw = Int((v.w * s).rounded()), bh = Int((v.h * s).rounded())
-        if shotCtx == nil || shotCtx?.width != bw || shotCtx?.height != bh { shotCtx = bw > 0 && bh > 0 ? bitmap(bw, bh) : nil }
-        var shot: CGImage?
-        if let og = shotCtx {
-            og.saveGState()
-            og.translateBy(x: 0, y: CGFloat(bh)); og.scaleBy(x: CGFloat(s), y: CGFloat(-s)); og.translateBy(x: CGFloat(-v.x), y: CGFloat(-v.y))
-            scenePhoto(og, v, st, side, drift)
-            og.restoreGState()
-            shot = og.makeImage()
+    /// 창 셋의 자리: 셋에 걸친 유리 영역(sky), 창마다의 유리 영역(panes), 유리 모서리 반지름
+    static func layout(size: CGSize, cy: CGFloat = 240, ww: CGFloat = 243, gap: CGFloat = 96) -> (sky: CGRect, panes: [CGRect], radius: CGFloat) {
+        let L = panes(Double(size.width), Double(size.height), [], cy, ww, gap)
+        return (CGRect(x: L.v.x, y: L.v.y, width: L.v.w, height: L.v.h),
+                L.panes.map { CGRect(x: $0.box.x, y: $0.box.y, width: $0.box.w, height: $0.box.h) }, CGFloat(L.panes.first?.r ?? 0))
+    }
+
+    // 벽과 턱: 조명이 켜졌을 때와 꺼졌을 때 두 장을 섞어 그린다
+    private static func backLayer(_ g: CGContext, _ panes: [Pane], _ area: CGRect, _ dim: Double) {
+        let d = dimOf(dim)
+        func back(_ e: Double) -> CGImage? {
+            if backCache?.rect != area { backCache = (area, nil, nil) }
+            if let img = e == 0 ? backCache?.lit : backCache?.off { return img }
+            let img = layer(area, { c in for q in panes { paneBack(c, q, e) } })
+            if e == 0 { backCache?.lit = img } else { backCache?.off = img }
+            return img
         }
+        if d <= 0 || d >= 1 {
+            if let b = back(d <= 0 ? 0 : 1) { image(g, b, area.minX, area.minY, area.width, area.height) }
+        } else if let lit = back(0), let off = back(1) {
+            // 두 장을 (1-d) : d로 더한다. 투명한 그림자 자리까지 정확히 섞이도록 빈 층에 더해서 얹는다
+            g.beginTransparencyLayer(in: area, auxiliaryInfo: nil)
+            g.setAlpha(CGFloat(1 - d)); image(g, lit, area.minX, area.minY, area.width, area.height)
+            g.setBlendMode(.plusLighter); g.setAlpha(CGFloat(d)); image(g, off, area.minX, area.minY, area.width, area.height)
+            g.endTransparencyLayer()
+        }
+    }
 
+    // 유리 가장자리와 필름(가장자리 어둠, 낟알)은 한 번만 그려 둔다
+    private static func prepareTop(_ panes: [Pane], _ v: Box, _ area: CGRect) {
+        if topCache?.key != area, let img = layer(area, { c in for q in panes { paneTop(c, q) } }) { topCache = (area, img) }
+        let filmRect = CGRect(x: v.x, y: v.y, width: v.w, height: v.h)
+        if filmCache?.key != filmRect, let img = layer(filmRect, { c in film(c, v) }) { filmCache = (filmRect, img) }
+    }
+
+    /// 풍경 아래에 까는 층: 벽으로 번지는 빛, 벽과 턱. 조명과 덮개가 바뀔 때만 다시 그린다. 창 셋의 자리를 돌려준다
+    @discardableResult
+    static func drawBack(in g: CGContext, size: CGSize, state: FlightState, dim: Double, shades: [Double],
+                         cy: CGFloat = 240, ww: CGFloat = 243, gap: CGFloat = 96) -> [CGRect] {
+        let W = Double(size.width), H = Double(size.height)
+        g.clear(CGRect(x: 0, y: 0, width: W, height: H))
+        let L = panes(W, H, shades, cy, ww, gap)
         // 덮개를 닫은 만큼 벽으로 번지는 빛도 줄어든다
         if dim != 0 && !dim.isNaN {
-            let closed: Double = panes.reduce(0) { $0 + $1.shade } / Double(panes.count)
-            glow(g, panes, st, clamp(dim) * (1 - 0.9 * closed), W, H)
+            let closed: Double = L.panes.reduce(0) { $0 + $1.shade } / Double(L.panes.count)
+            glow(g, L.panes, state, clamp(dim) * (1 - 0.9 * closed), W, H)
         }
-        for q in panes { pane(g, q, shot, v, dim) }
-        return panes.map { CGRect(x: $0.box.x, y: $0.box.y, width: $0.box.w, height: $0.box.h) }
+        backLayer(g, L.panes, L.area, dim)
+        return L.panes.map { CGRect(x: $0.box.x, y: $0.box.y, width: $0.box.w, height: $0.box.h) }
     }
+
+    /// 풍경 위에 덮는 층: 필름, 덮개, 유리 가장자리. 조명과 덮개가 바뀔 때만 다시 그린다
+    static func drawOver(in g: CGContext, size: CGSize, dim: Double, shades: [Double], cy: CGFloat = 240, ww: CGFloat = 243, gap: CGFloat = 96) {
+        let W = Double(size.width), H = Double(size.height)
+        g.clear(CGRect(x: 0, y: 0, width: W, height: H))
+        let L = panes(W, H, shades, cy, ww, gap)
+        prepareTop(L.panes, L.v, L.area)
+        for q in L.panes { paneGlass(g, q, nil, filmCache?.img, L.v, dim) }
+        if let t = topCache?.img { image(g, t, L.area.minX, L.area.minY, L.area.width, L.area.height) }
+    }
+
+    /// 좌상단 원점, y가 아래로 자라는 CGContext(UIKit 좌표, 이미 화면 배율이 적용된 상태)에 size(기본 1100x500pt) 크기로 그린다.
+    /// 풍경까지 CPU로 한 장에 다 그린다(미리 데워 두기와 비교용). 창 셋의 자리(유리 영역 box)를 돌려준다.
+    /// shades는 창마다 덮개가 닫힌 정도 0...1, dim은 기내 조명이 꺼진 정도 0...1
+    @discardableResult
+    static func draw(in g: CGContext, size: CGSize, state: FlightState, seatRight: Bool, drift: Double,
+                     dim: Double, shades: [Double], cy: CGFloat = 240, ww: CGFloat = 243, gap: CGFloat = 96) -> [CGRect] {
+        let st = state, s = min(dpr, shotScale), W = Double(size.width), H = Double(size.height), side: Double = seatRight ? 1 : -1
+        g.clear(CGRect(x: 0, y: 0, width: W, height: H))
+        let L = panes(W, H, shades, cy, ww, gap), v = L.v
+
+        // 풍경을 화면 밖 그림판에 그린다. 하늘이 그대로면(멈춰 있는 동안 덮개만 움직일 때) 지난번 그림을 쓴다
+        let bw = Int((v.w * s).rounded()), bh = Int((v.h * s).rounded())
+        let shotKey = ShotKey(w: bw, h: bh, st: st, side: side, drift: drift)
+        var shot: CGImage? = shotCache?.key == shotKey ? shotCache?.img : nil
+        if shot == nil {
+            if shotCtx == nil || shotCtx?.width != bw || shotCtx?.height != bh { shotCtx = bw > 0 && bh > 0 ? bitmap(bw, bh) : nil }
+            if let og = shotCtx {
+                og.saveGState()
+                og.clear(CGRect(x: 0, y: 0, width: bw, height: bh))
+                og.translateBy(x: 0, y: CGFloat(bh)); og.scaleBy(x: CGFloat(s), y: CGFloat(-s)); og.translateBy(x: CGFloat(-v.x), y: CGFloat(-v.y))
+                scenePhoto(og, v, st, side, drift)
+                og.restoreGState()
+                shot = og.makeImage()
+                if let shot { shotCache = (shotKey, shot) }
+            }
+        }
+        if dim != 0 && !dim.isNaN {
+            let closed: Double = L.panes.reduce(0) { $0 + $1.shade } / Double(L.panes.count)
+            glow(g, L.panes, st, clamp(dim) * (1 - 0.9 * closed), W, H)
+        }
+        backLayer(g, L.panes, L.area, dim)
+        prepareTop(L.panes, v, L.area)
+        for q in L.panes { paneGlass(g, q, shot, filmCache?.img, v, dim) }
+        if let t = topCache?.img { image(g, t, L.area.minX, L.area.minY, L.area.width, L.area.height) }
+        return L.panes.map { CGRect(x: $0.box.x, y: $0.box.y, width: $0.box.w, height: $0.box.h) }
+    }
+
+    // MARK: GPU 풍경
+
+    /// 셰이더에 넘기는 값: 풍경의 크기와 하늘색, 해, 구름 등. 색은 0~255
+    static func skyUniforms(size: CGSize, state st: FlightState, seatRight: Bool, drift: Double) -> [Float] {
+        let side: Double = seatRight ? 1 : -1, w = Double(size.width), h = Double(size.height)
+        let b = base(Box(x: 0, y: 0, w: w, h: h), st, side)
+        let ground = mix(V(10, 12, 22), mix(V(78, 96, 92), b.hor, 0.35), b.day)
+        let deck = mix(V(26, 32, 60), mix(b.hor, white, 0.55), 0.2 + 0.8 * b.day)
+        let under = mix(deck, ground, b.low)
+        let lit = mix(V(58, 66, 104), mix(white, b.hor, 0.35 * (1 - clamp(b.e / 12))), 0.15 + 0.85 * b.day)
+        let shadowCol = mix(under, V(14, 20, 44), 0.35)
+        // 흐르는 양은 Double로 미리 접어 넘긴다(Float로 넘기면 오래 날수록 자리가 떨린다)
+        var u: [Double] = [w, h, b.hy, b.tilt, wrap(-drift * side, w + 60), side, b.day, b.night, b.low, b.cloud, b.e]
+        for c in [b.top, b.midc, b.hor] { u += [c.x, c.y, c.z] }
+        u += [b.sun.on ? 1 : 0, b.sun.x, b.sun.y, b.sun.lowSun ? 1 : 0]
+        for c in [under, lit, shadowCol] { u += [c.x, c.y, c.z] }
+        for k in 0..<6 { let q = Double(k) / 5; u.append(wrap(-drift * (6 + q * 60) * side + Double(k) * 97, 150 + q * 420)) }
+        return u.map { Float($0.isFinite ? $0 : 0) }
+    }
+
+    /// 별 90개: 가로 자리(0~w+60 중), 세로 비율, 반지름, 밝기. 가로 자리는 풍경 폭에 따라 달라지므로 비율로 넘긴다
+    static let skyStars: [Float] = (0..<90).flatMap { i -> [Float] in
+        let k = Double(i), tw = rnd(k + 7)
+        return [Float(rnd(k)), Float(rnd(k + 99)), Float(0.4 + rnd(k + 3) * 0.8), Float(0.2 + 0.8 * tw * tw * tw)]
+    }
+    /// 지상 불빛 70개: 가로 자리(pt), 깊이, 따뜻한 빛인지, 밝기
+    static func skyLights(width w: Double, seatRight: Bool, drift: Double) -> [Float] {
+        let side: Double = seatRight ? 1 : -1, span = w + 260
+        return (0..<70).flatMap { i -> [Float] in
+            let k = Double(i), depth = rnd(k + 40)
+            return [Float(-130 + wrap(rnd(k + 20) * span - drift * (20 + depth * 90) * side, span)), Float(depth),
+                    rnd(k) > 0.3 ? 1 : 0, Float(0.3 + 0.7 * rnd(k + 5))]
+        }
+    }
+
+    /// 구름 무늬의 농도를 흰색의 투명도로 담은 그림. 셰이더가 알파만 읽는다
+    static let cloudMask: CGImage? = {
+        let alpha = clouds(), count = texW * texH
+        var px = [UInt8](repeating: 0, count: count * 4)
+        for i in 0..<count { let a = alpha[i]; px[i * 4] = a; px[i * 4 + 1] = a; px[i * 4 + 2] = a; px[i * 4 + 3] = a }
+        guard let provider = CGDataProvider(data: Data(px) as CFData) else { return nil }
+        return CGImage(width: texW, height: texH, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: texW * 4, space: srgb,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: provider,
+                       decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }()
 }

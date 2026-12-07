@@ -4,7 +4,7 @@ import SwiftUI
 struct EditorView: View {
     enum Tab: Hashable { case info, look }
     enum Side: Hashable { case from, to }
-    enum Popup: Hashable { case depDate, depTime, arrDate, arrTime }
+    enum Popup: Hashable { case depDate, depTime, arrDate, arrTime, dur }
 
     @Environment(AppModel.self) private var app
     @State private var tab: Tab = .info
@@ -12,8 +12,6 @@ struct EditorView: View {
     @State private var toText = ""
     @State private var popup: Popup?
     @FocusState private var focus: Side?
-    /// 비행시간 칸(0 시간, 1 분)
-    @FocusState private var unitFocus: Int?
 
     private static let utc: Calendar = {
         var c = Calendar(identifier: .gregorian)
@@ -22,25 +20,39 @@ struct EditorView: View {
         return c
     }()
 
+    /// 비행시간이나 도착 일시를 넣는 동안에는 나머지를 모두 감추고, 넣는 값만 자판(또는 달력) 위 빈 곳 한가운데에 크게 띄운다
+    private var focusMode: Bool { popup == .dur || arrPicking }
+    private var arrPicking: Bool { popup == .arrDate || popup == .arrTime }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text(title).ui(26, 32, .bold, .ink).lineLimit(1).minimumScaleFactor(0.7)
-                PillSegment(items: [(Tab.info, "항공 정보"), (Tab.look, "꾸미기")], selection: $tab, fill: true)
-                if tab == .info { info } else { look }
+        ZStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(title).ui(26, 32, .bold, .ink).lineLimit(1).minimumScaleFactor(0.7)
+                    PillSegment(items: [(Tab.info, "항공 정보"), (Tab.look, "꾸미기")], selection: $tab, fill: true)
+                    if tab == .info { info } else { look }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 120)
+                .frame(maxWidth: .infinity, minHeight: 600, alignment: .top)
+                // 빈 곳을 누르면 자판과 펼친 달력이 닫힌다
+                .background { Color.appBg.onTapGesture { hideKeyboard(); close() } }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 120)
-            .frame(maxWidth: .infinity, minHeight: 600, alignment: .top)
-            // 빈 곳을 누르면 자판이 내려간다
-            .background { Color.appBg.onTapGesture { hideKeyboard() } }
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.immediately)
+            .opacity(focusMode ? 0 : 1)
+            .allowsHitTesting(!focusMode)
+
+            focusLayer
         }
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.immediately)
+        .animation(.easeOut(duration: 0.25), value: focusMode)
+        // 아래 버튼 줄은 달력 자리와 겹치므로 크게 넣는 동안에는 감춘다
+        .onChange(of: focusMode) { _, on in withAnimation(.easeOut(duration: 0.2)) { app.dockOff = on } }
+        .onDisappear { if focusMode { app.dockOff = false } }
         // 숫자 자판에는 닫는 키가 없다. 자판 위에 따로 자리를 잡아야 입력 칸을 가리지 않는다
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if focus != nil || unitFocus != nil {
+            if focus != nil {
                 HStack {
                     Spacer()
                     Button { hideKeyboard() } label: {
@@ -57,7 +69,6 @@ struct EditorView: View {
         .onChange(of: app.draft.from.code) { _, v in if focus != .from { fromText = v } }
         .onChange(of: app.draft.to.code) { _, v in if focus != .to { toText = v } }
         .onChange(of: focus) { _, v in if v != nil { close() } }
-        .onChange(of: unitFocus) { _, v in if v != nil { close() } }
     }
 
     private var title: String {
@@ -75,7 +86,6 @@ struct EditorView: View {
 
     private func hideKeyboard() {
         focus = nil
-        unitFocus = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
@@ -89,6 +99,7 @@ struct EditorView: View {
     @ViewBuilder
     private var info: some View {
         let f = app.draft
+        Group {
         HStack(alignment: .top, spacing: 10) {
             labeled("편명") {
                 field(text: Binding(get: { f.no }, set: { v in change { $0.no = String(v.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(7)) } }), placeholder: "KE081", caps: true)
@@ -111,24 +122,16 @@ struct EditorView: View {
             dateRow(f.dep, date: .depDate, time: .depTime, locked: false)
         }
         if popup == .depDate || popup == .depTime { picker(for: .dep) }
-
-        VStack(alignment: .leading, spacing: 10) {
-            PillSegment(items: [(ArrivalMode.dur, "비행시간"), (ArrivalMode.arr, "도착 일시 (현지)")],
-                        selection: Binding(get: { f.mode }, set: { v in close(); change { g in
-                            // 기준을 바꾸면 지금 값에서 이어 간다
-                            if v == .arr, g.arr == nil { g.arr = g.dep }
-                            g.mode = v
-                        } }), fill: true)
-                .overlay(alignment: .topTrailing) { Circle().fill(Color.danger).frame(width: 5, height: 5).offset(x: 1, y: -3) }
-            HStack(spacing: 10) {
-                number(Binding(get: { f.durH }, set: { v in change { $0.durH = min(29, v) } }), unit: "시간", id: 0)
-                number(Binding(get: { f.durM }, set: { v in change { $0.durM = min(59, v) } }), unit: "분", id: 1)
-            }
-            .opacity(f.mode == .dur ? 1 : 0.45)
-            .disabled(f.mode != .dur)
-            dateRow(f.arr, date: .arrDate, time: .arrTime, locked: f.mode != .arr)
-            if popup == .arrDate || popup == .arrTime { picker(for: .arr) }
         }
+
+        // 비행시간과 도착 일시는 한 줄에 둔다. 어느 쪽을 누르느냐가 곧 무엇을 기준으로 넣을지다
+        labeled("비행시간 및 도착 일시", required: true) {
+            HStack(spacing: 10) {
+                slot("\(f.durH)시간 \(f.durM)분", on: popup == .dur) { startDuration() }
+                slot(f.arr.map { "\(dateText($0)) (\(TimeCalc.weekday($0))) \(timeText($0))" }, on: arrPicking) { startArrival() }
+            }
+        }
+        .zIndex(1)
     }
 
     private func labeled<V: View>(_ title: String, required: Bool = false, @ViewBuilder _ content: () -> V) -> some View {
@@ -152,23 +155,141 @@ struct EditorView: View {
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.field))
     }
 
-    private func number(_ value: Binding<Int>, unit: String, id: Int) -> some View {
-        HStack(spacing: 4) {
-            TextField("", text: Binding(get: { value.wrappedValue == 0 ? "" : "\(value.wrappedValue)" },
-                                        set: { value.wrappedValue = Int($0.filter(\.isNumber).prefix(2)) ?? 0 }),
-                      prompt: Text("0").foregroundStyle(Color.placeholder))
-                .ui(16, 22, .medium, .ink, tabular: true)
-                .keyboardType(.numberPad)
-                .focused($unitFocus, equals: id)
-            Text(unit).ui(14, 20, .medium, .muted)
+    // MARK: 크게 넣기
+
+    private var focusLayer: some View {
+        let f = app.draft
+        return GeometryReader { geo in
+            ZStack(alignment: .top) {
+                // 빈 곳을 누르면 닫힌다
+                Color.appBg.contentShape(Rectangle()).onTapGesture { hideKeyboard(); close() }
+                // 큰 숫자는 자판이든 달력이든 아래가 바뀌어도 늘 같은 높이에 둔다
+                VStack(spacing: 30) {
+                    PillSegment(items: [(ArrivalMode.dur, "비행시간"), (ArrivalMode.arr, "도착 일시")],
+                                selection: Binding(get: { arrPicking ? .arr : .dur }, set: { switchFocus($0) }), fill: true)
+                        .frame(width: 236)
+                    ZStack {
+                        if arrPicking { arrivalBig(f).transition(.opacity) } else { durationBig(f).transition(.opacity) }
+                    }
+                    .animation(.easeOut(duration: 0.2), value: arrPicking)
+                }
+                .padding(.top, geo.size.height * 0.17)
+            }
+            .overlay(alignment: .bottom) {
+                if focusMode {
+                    VStack(spacing: 0) {
+                        HStack {
+                            Spacer()
+                            Button { close() } label: {
+                                Text("완료").ui(16, 22, .semibold, .ink).padding(.horizontal, 16).frame(height: 44)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 8)
+                        // 비행시간은 시간·분 휠, 도착 일시는 달력이나 시각 휠
+                        Group {
+                            if popup == .dur {
+                                DurationWheel(minutes: Binding(get: { f.durH * 60 + f.durM },
+                                                               set: { m in change { $0.durH = m / 60; $0.durM = m % 60 } }))
+                                    .frame(height: 216)
+                            } else {
+                                picker(for: .arr, docked: true)
+                            }
+                        }
+                        .padding(.bottom, 8)
+                    }
+                    .background(UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22, style: .continuous).fill(Color.field).ignoresSafeArea(edges: .bottom))
+                    .transition(.move(edge: .bottom))
+                }
+            }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 50)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.field))
-        // 칸 어디를 눌러도 입력이 시작된다
-        .contentShape(Rectangle())
-        .onTapGesture { unitFocus = id }
+        // 자판이 올라와도 큰 숫자를 밀어 올리지 않는다
+        .ignoresSafeArea(.keyboard)
+        .opacity(focusMode ? 1 : 0)
+        .allowsHitTesting(focusMode)
     }
+
+    // 비행시간과 도착 일시의 큰 화면은 같은 틀을 쓴다: 같은 크기의 큰 숫자 줄(높이 고정), 같은 간격, 같은 보조 줄.
+    // 그래야 세그먼트로 오갈 때 숫자와 보조 줄이 같은 자리에 머문다
+    private static let bigSize: CGFloat = 52, bigRow: CGFloat = 64, bigGap: CGFloat = 18
+
+    private func bigLayout<Row: View>(_ sub: String, @ViewBuilder row: () -> Row) -> some View {
+        VStack(spacing: Self.bigGap) {
+            row().frame(height: Self.bigRow)
+            Text(sub).ui(15, 20, .medium, .muted, tabular: true)
+        }
+    }
+
+    private func durationBig(_ f: Flight) -> some View {
+        bigLayout(f.arr.map { "도착 \(dateText($0)) (\(TimeCalc.weekday($0))) \(timeText($0))" } ?? " ") {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(f.durH)").ui(Self.bigSize, 60, .semibold, .ink, tabular: true).kerning(-1)
+                Text("시간").ui(18, 24, .semibold, .muted).padding(.trailing, 14)
+                Text(TimeCalc.pad(f.durM)).ui(Self.bigSize, 60, .semibold, .ink, tabular: true).kerning(-1)
+                Text("분").ui(18, 24, .semibold, .muted)
+            }
+            .contentTransition(.numericText())
+            .animation(.easeOut(duration: 0.2), value: f.durH * 60 + f.durM)
+        }
+    }
+
+    /// 비행시간을 크게 넣기 시작한다
+    private func startDuration() {
+        hideKeyboard()
+        change { $0.mode = .dur }
+        withAnimation(Bezier.out.animation(0.3)) { popup = .dur }
+    }
+
+    /// 도착 일시를 크게 넣기 시작한다
+    private func startArrival() {
+        hideKeyboard()
+        change { g in
+            if g.arr == nil { g.arr = g.dep }
+            g.mode = .arr
+        }
+        withAnimation(Bezier.out.animation(0.3)) { popup = .arrDate }
+    }
+
+    private func arrivalBig(_ f: Flight) -> some View {
+        let w = f.arr ?? f.dep
+        return bigLayout("\(TimeCalc.weekday(w))요일 · 비행시간 \(f.durH)시간 \(f.durM)분") {
+            HStack(alignment: .firstTextBaseline, spacing: 22) {
+                bigChoice(dateText(w), on: popup == .arrDate) { pick(.arrDate) }
+                bigChoice(timeText(w), on: popup == .arrTime) { pick(.arrTime) }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func bigChoice(_ text: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
+                .ui(Self.bigSize, 60, .semibold, on ? .ink : .muted, tabular: true)
+                .kerning(-1)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .overlay(alignment: .bottom) { underline(on).offset(y: 4) }
+        }
+        .buttonStyle(PressStyle(scale: 0.97))
+    }
+
+    private func underline(_ on: Bool) -> some View {
+        Capsule().fill(Color.ink).frame(height: 3).opacity(on ? 1 : 0).animation(.easeOut(duration: 0.2), value: on)
+    }
+
+    /// 크게 넣는 중에 기준을 바꾸면, 비행시간은 자판을 올리고 도착 일시는 달력을 올린다
+    private func switchFocus(_ m: ArrivalMode) {
+        guard m != (arrPicking ? ArrivalMode.arr : .dur) else { return }
+        if m == .arr { startArrival() } else { startDuration() }
+    }
+
+    private func pick(_ p: Popup) {
+        guard popup != p else { return }
+        withAnimation(Bezier.out.animation(0.25)) { popup = p }
+    }
+
+    private func dateText(_ w: WallTime) -> String { "\(w.m)월 \(w.d)일" }
+    private func timeText(_ w: WallTime) -> String { "\(TimeCalc.pad(w.h)):\(TimeCalc.pad(w.mi))" }
 
     // MARK: 공항
 
@@ -253,6 +374,7 @@ struct EditorView: View {
 
     // MARK: 날짜와 시각
 
+    /// faded: 흐리게 보일지. 정하지 않으면 잠긴 줄을 흐리게 한다(비행시간을 넣는 동안에는 계산된 도착 일시를 또렷이 보인다)
     private func dateRow(_ w: WallTime?, date: Popup, time: Popup, locked: Bool) -> some View {
         HStack(spacing: 10) {
             slot(w.map { "\($0.m)월 \($0.d)일 (\(TimeCalc.weekday($0)))" }, on: popup == date) { toggle(date) }
@@ -267,6 +389,8 @@ struct EditorView: View {
             Text(text ?? "\u{2014}")
                 .ui(16, 22, .medium, text == nil ? .placeholder : .ink, tabular: true)
                 .lineLimit(1)
+                // 반 칸에 "12월 31일 (수) 23:45"처럼 긴 날짜가 들어와도 잘리지 않게 조금 줄여 넣는다
+                .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
                 .frame(height: 50)
@@ -284,7 +408,7 @@ struct EditorView: View {
 
     private enum Which { case dep, arr }
 
-    private func picker(for which: Which) -> some View {
+    private func picker(for which: Which, anchor: UnitPoint = .top, docked: Bool = false) -> some View {
         let w = which == .dep ? app.draft.dep : (app.draft.arr ?? app.draft.dep)
         let comps = DateComponents(year: w.y, month: w.m, day: w.d, hour: w.h, minute: w.mi)
         let value = Binding<Date>(get: { Self.utc.date(from: comps) ?? Date() }, set: { d in
@@ -304,11 +428,12 @@ struct EditorView: View {
         .tint(Color.ink)
         .environment(\.timeZone, Self.utc.timeZone)
         .environment(\.calendar, Self.utc)
-        .environment(\.locale, Locale(identifier: "ko_KR"))
+        // 시간 바퀴는 앱의 다른 시각 표기와 같이 24시간제로 보인다
+        .environment(\.locale, Locale(identifier: isDate ? "ko_KR" : "ko_KR@hours=h23"))
         .padding(.horizontal, isDate ? 10 : 0)
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.field))
-        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(docked ? Color.clear : Color.field))
+        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: anchor)))
     }
 
     // MARK: 꾸미기
@@ -391,5 +516,101 @@ struct EditorView: View {
         }
         .scrollIndicators(.hidden)
         .scrollClipDisabled()
+    }
+}
+
+/// 비행시간 휠(시간·분). 시계 앱 타이머처럼 숫자만 굴러가고 "시간", "분" 글자는 가운데 줄에 멈춰 있다.
+/// iOS 기본 타이머 휠은 숫자와 단위가 붙어 있어 간격을 바꿀 수 없어 직접 만든다. 0시간 0분은 고를 수 없다
+private struct DurationWheel: UIViewRepresentable {
+    @Binding var minutes: Int
+    static let hours = 24
+    /// 칸 하나의 너비와, 칸 안에서 숫자의 오른쪽 끝. 단위 글자는 그 오른쪽에 붙는다
+    static let column: CGFloat = 116, numberRight: CGFloat = 54, rowHeight: CGFloat = 36
+
+    func makeUIView(context: Context) -> Host {
+        let h = Host()
+        h.picker.dataSource = context.coordinator
+        h.picker.delegate = context.coordinator
+        context.coordinator.select(h.picker, minutes, animated: false)
+        DispatchQueue.main.async { h.setNeedsLayout() }
+        return h
+    }
+
+    func updateUIView(_ h: Host, context: Context) {
+        context.coordinator.parent = self
+        let shown = h.picker.selectedRow(inComponent: 0) * 60 + h.picker.selectedRow(inComponent: 1)
+        if shown != minutes { context.coordinator.select(h.picker, minutes, animated: true) }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Host: UIView {
+        let picker = UIPickerView()
+        let units = [UILabel(), UILabel()]
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            addSubview(picker)
+            for (l, t) in zip(units, ["시간", "분"]) {
+                l.text = t
+                l.font = .systemFont(ofSize: 17, weight: .semibold)
+                l.textColor = .label
+                addSubview(l)
+            }
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            picker.frame = bounds
+            picker.layoutIfNeeded()
+            // 칸의 가로 자리는 휠이 정하므로, 가운데 줄에 있는 숫자 칸의 자리를 재서 단위 글자를 붙인다
+            for k in 0..<2 {
+                guard let row = picker.view(forRow: picker.selectedRow(inComponent: k), forComponent: k) else { continue }
+                let r = row.convert(row.bounds, to: self)
+                units[k].sizeToFit()
+                units[k].frame.origin = CGPoint(x: r.minX + DurationWheel.numberRight + 7, y: bounds.midY - units[k].bounds.height / 2)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UIPickerViewDataSource, UIPickerViewDelegate {
+        var parent: DurationWheel
+        init(_ parent: DurationWheel) { self.parent = parent }
+
+        func select(_ p: UIPickerView, _ m: Int, animated: Bool) {
+            p.selectRow(min(m / 60, DurationWheel.hours - 1), inComponent: 0, animated: animated)
+            p.selectRow(m % 60, inComponent: 1, animated: animated)
+        }
+
+        func numberOfComponents(in p: UIPickerView) -> Int { 2 }
+        func pickerView(_ p: UIPickerView, numberOfRowsInComponent c: Int) -> Int { c == 0 ? DurationWheel.hours : 60 }
+        func pickerView(_ p: UIPickerView, widthForComponent c: Int) -> CGFloat { DurationWheel.column }
+        func pickerView(_ p: UIPickerView, rowHeightForComponent c: Int) -> CGFloat { DurationWheel.rowHeight }
+
+        func pickerView(_ p: UIPickerView, viewForRow row: Int, forComponent c: Int, reusing view: UIView?) -> UIView {
+            let v = view ?? {
+                let v = UIView()
+                let l = UILabel()
+                l.tag = 1
+                l.font = .systemFont(ofSize: 23)
+                l.textAlignment = .right
+                l.frame = CGRect(x: 0, y: 0, width: DurationWheel.numberRight, height: DurationWheel.rowHeight)
+                v.addSubview(l)
+                return v
+            }()
+            (v.viewWithTag(1) as? UILabel)?.text = "\(row)"
+            return v
+        }
+
+        func pickerView(_ p: UIPickerView, didSelectRow row: Int, inComponent c: Int) {
+            var m = p.selectedRow(inComponent: 0) * 60 + p.selectedRow(inComponent: 1)
+            if m == 0 {
+                m = 1
+                p.selectRow(1, inComponent: 1, animated: true)
+            }
+            parent.minutes = m
+        }
     }
 }

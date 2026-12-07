@@ -11,15 +11,13 @@ struct RootView: View {
                 .animation(.easeInOut(duration: 0.9), value: night)
             Group {
                 switch app.screen {
-                // 내 티켓 화면은 앞으로 다가가듯 조금 커지며 사라진다. 양옆 티켓은 바깥으로 벌어진다
-                case .tickets: TicketsView().transition(.opacity.combined(with: .scale(scale: 1.05)))
-                // 입력 칸은 티켓이 접혀 들어간 뒤에 조금 늦게 올라온다
-                case .make: EditorView().transition(.asymmetric(
-                    insertion: .opacity.combined(with: .offset(y: 28)).animation(Bezier.out.animation(0.5).delay(0.08)),
-                    removal: .opacity.combined(with: .offset(y: 16))))
-                case .sim: SimView().transition(.opacity)
+                case .tickets: TicketsView().transition(ticketsSwap)
+                case .make: EditorView().transition(editorSwap)
+                case .sim: SimView().transition(simSwap)
                 }
             }
+            // 단계를 밟는 전환에서는 앞 화면을 여기서 먼저 흐리게 한다
+            .opacity(app.screenOff ? 0 : 1)
             DockView()
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 .ignoresSafeArea(.keyboard)
@@ -54,6 +52,32 @@ struct RootView: View {
     }
 }
 
+private extension RootView {
+    /// 내 티켓 화면: 보통은 앞으로 다가가듯 조금 커지며 사라진다.
+    /// 편집 화면을 오갈 때는 먼저 짧게 사라지고, 돌아올 때는 티켓이 제자리에 온 뒤에 나타난다
+    var ticketsSwap: AnyTransition {
+        switch app.swap {
+        case .plain: return .opacity.combined(with: .scale(scale: 1.05))
+        case .toEditor: return .asymmetric(insertion: .opacity, removal: .identity)
+        case .fromEditor: return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.3).delay(app.swapDelay)), removal: .identity)
+        }
+    }
+
+    /// 편집 화면: 티켓이 아래로 다 내려간 뒤에 나타나고, 나갈 때는 먼저 사라져 티켓이 올라올 자리를 비운다
+    var editorSwap: AnyTransition {
+        switch app.swap {
+        case .plain: return .opacity
+        case .toEditor: return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.3).delay(app.swapDelay)), removal: .identity)
+        case .fromEditor: return .asymmetric(insertion: .opacity, removal: .identity)
+        }
+    }
+
+    /// 비행 화면: 보관할 때는 앞서 흐려진 채로 빠진다
+    var simSwap: AnyTransition {
+        app.swap == .plain ? .opacity : .asymmetric(insertion: .opacity, removal: .identity)
+    }
+}
+
 // MARK: 아래 버튼 줄
 
 /// 왼쪽 60, 가운데 200x60, 오른쪽 60. 칸은 늘 자리를 지키고 안의 버튼만 바뀐다
@@ -64,11 +88,11 @@ struct DockView: View {
 
     private var store: Store { app.store }
     private var sim: SimModel { app.sim }
-    private var dark: Bool { app.screen == .sim && store.lightsOff }
+    private var dark: Bool { app.dock == .sim && store.lightsOff }
 
     var body: some View {
         // 넓은 화면의 내 티켓에서만 양옆 버튼을 가장자리로 벌린다. 휴대폰에서는 화면마다 버튼 사이가 조금씩 달라지면 오히려 눈에 띄어 늘 같은 배치를 쓴다
-        let spread = app.screen == .tickets && sizeClass == .regular
+        let spread = app.dock == .tickets && sizeClass == .regular
         HStack(spacing: 12) {
             left.frame(width: 60, height: 60)
             if spread { Spacer(minLength: 0) }
@@ -78,15 +102,17 @@ struct DockView: View {
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 10)
+        // 편집 화면을 오가는 동안에는 버튼 줄이 통째로 물러났다가 다음 화면의 버튼으로 다시 나타난다
+        .opacity(app.dockOff ? 0 : 1)
         .disabled(app.busy)
     }
 
     @ViewBuilder
     private var left: some View {
-        switch app.screen {
+        switch app.dock {
         case .tickets:
             fab(store.listMode == .grid ? .cards : .grid) {
-                withAnimation(Bezier.out.animation(0.42)) { store.listMode = store.listMode == .grid ? .carousel : .grid }
+                app.switchList(store.listMode == .grid ? .carousel : .grid)
             }
             .away(store.flights.isEmpty)
         case .make:
@@ -103,11 +129,7 @@ struct DockView: View {
                 .buttonStyle(PressStyle(scale: 0.92))
             } else {
                 Button {
-                    let f = app.draftOriginal
-                    app.confirmDelete(f) {
-                        app.go(.tickets)
-                        app.drop(f.id)
-                    }
+                    app.deleteEditing()
                 } label: {
                     AppIcon.trash.view(20).foregroundStyle(Color.danger).glassCircle()
                 }
@@ -121,7 +143,7 @@ struct DockView: View {
 
     @ViewBuilder
     private var main: some View {
-        switch app.screen {
+        switch app.dock {
         case .tickets:
             if store.flights.isEmpty {
                 big("새 티켓 만들기", bg: .ink, fg: .white) { app.newTicket() }
@@ -154,7 +176,7 @@ struct DockView: View {
 
     @ViewBuilder
     private var right: some View {
-        switch app.screen {
+        switch app.dock {
         case .tickets:
             fab(.plus) { app.newTicket() }.away(store.flights.isEmpty)
         case .make:
@@ -167,7 +189,8 @@ struct DockView: View {
 
     private func fab(_ icon: AppIcon, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            icon.view(21).foregroundStyle(dark ? Color(hex: 0xE6E8EE) : Color.ink).glassCircle(dark: dark)
+            // 흰 아이콘에 색을 곱해 입힌다. 불을 끄고 켤 때 색이 섞여 가며 바뀐다
+            icon.view(21).foregroundStyle(Color.white).colorMultiply(dark ? Color(hex: 0xE6E8EE) : Color.ink).glassCircle(dark: dark)
         }
         .buttonStyle(PressStyle(scale: 0.92))
     }
@@ -175,14 +198,17 @@ struct DockView: View {
     private func big(_ title: String, icon: AppIcon? = nil, bg: Color, fg: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                if let icon { icon.view(18).foregroundStyle(fg) }
-                Text(title).ui(17, 22, .semibold, fg).lineLimit(1)
+                if let icon { icon.view(18).foregroundStyle(Color.white) }
+                Text(title).ui(17, 22, .semibold, .white).lineLimit(1)
             }
+            // 흰 글자에 색을 곱해 입힌다. 글자 색을 바로 바꾸면 불을 끄고 켤 때 중간에 흐려진다
+            .colorMultiply(fg)
             .frame(width: 200, height: 60)
             .background(Capsule().fill(bg))
             .shadow(color: Color(hex: 0x0F1115, alpha: 0.22), radius: 15, y: 10)
             .contentShape(Capsule())
-            .animation(.easeInOut(duration: 0.35), value: bg)
+            // 불을 끄고 켤 때 배경(0.9초)과 같은 빠르기로 바뀐다
+            .animation(.easeInOut(duration: 0.9), value: bg)
         }
         .buttonStyle(PressStyle())
     }
@@ -198,25 +224,20 @@ struct DockView: View {
         }
     }
 
-    /// 비행 중에 나가면 진행이 사라지므로 한 번 묻는다
+    /// 비행 중에 나가면 비행은 거기서 끝나고, 도착했을 때처럼 남은 위 조각이 비행 완료로 보관된다. 되돌릴 수 없으니 한 번 묻는다
     private func exitSim() {
-        let leave = { app.leaveSim() }
         if sim.stage == .fly && !sim.arrived {
-            app.ask(ConfirmRequest(title: "비행을 그만둘까요?", text: "지금까지의 진행은 사라지고 티켓은 온전한 채로 남습니다.", ok: "나가기", action: leave))
+            app.ask(ConfirmRequest(title: "비행을 그만둘까요?", text: "비행이 종료되고 비행 완료로 표기됩니다.", ok: "그만두기") { keep() })
+        } else if sim.stage == .fly {
+            keep()
         } else {
-            leave()
+            app.leaveSim()
         }
     }
 
     /// 도착한 뒤 보관하면 남은 위 조각만 내 티켓에 남는다
     private func keep() {
-        guard let id = sim.flightId else { return }
-        store.flips[id] = nil
-        store.update(id) { $0.kept = true }
-        app.carId = id
-        store.listMode = .carousel
-        app.go(.tickets)
-        sim.unload()
+        app.keepFromSim()
     }
 }
 
@@ -242,20 +263,24 @@ struct HopOverlay: View {
 
     var body: some View {
         let spot = there ? hop.to : hop.from, r = frame(spot)
-        Image(uiImage: TicketRenderer.image(flight, .front))
-            .resizable()
-            .frame(width: r.width, height: r.height)
+        // 뒤집혀 있던 카드는 보이던 면 그대로 날아간다
+        let carryFlip = hop.from == .cell || hop.to == .cell || hop.from == .stub
+        TicketCardView(flight: flight, flip: carryFlip ? app.store.flips[flight.id] : nil, width: r.width)
             // 불을 끈 기내에서는 티켓도 어둑하다
-            .colorMultiply(Color(white: spot == .sim && app.store.lightsOff ? 0.72 : 1))
-            .shadow(color: Color(hex: 0x0F1115, alpha: spot == .title ? 0 : 0.18), radius: 18, y: 12)
-            .opacity(spot == .title ? 0 : 1)
+            .colorMultiply(Color(white: (spot == .sim || spot == .stub) && app.store.lightsOff ? 0.72 : 1))
+            // 보관하는 조각은 비뚤게 놓인 그대로 떠난다. 보관한 티켓 그림에서 조각은 한가운데에 있으므로 가운데를 축으로 돈다
+            .rotationEffect(.degrees(there ? 0 : hop.tilt))
             .position(x: r.midX, y: r.midY)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .task {
                 // 다음 화면이 한 번 배치되어 티켓 자리를 알려 줄 때까지 한 프레임 기다린다
-                try? await Task.sleep(for: .milliseconds(30))
-                withAnimation(.spring(duration: 0.55, bounce: 0.12)) { there = true }
-                try? await Task.sleep(for: .milliseconds(560))
+                // 격자로 갈 때는 격자가 그 티켓까지 스크롤한 뒤의 자리를 써야 해서 조금 더 기다린다
+                try? await Task.sleep(for: .milliseconds(hop.to == .cell ? 70 : 30))
+                if hop.wait > 0 { try? await Task.sleep(for: .seconds(hop.wait)) }
+                // 편집 화면을 오갈 때는 튕기지 않고 차분하게 내려가고 올라온다
+                withAnimation(hop.calm ? Bezier(0.45, 0, 0.2, 1).animation(TicketHop.calmMove) : .spring(duration: 0.55, bounce: 0.12)) { there = true }
+                try? await Task.sleep(for: .seconds(hop.calm ? TicketHop.calmMove + 0.01 : 0.56))
+                if hop.hold > 0 { try? await Task.sleep(for: .seconds(hop.hold)) }
                 done()
             }
     }
@@ -266,10 +291,11 @@ struct HopOverlay: View {
         switch spot {
         case .center: return center
         case .sim: return app.simFrame.width > 0 ? app.simFrame : center
-        case .title:
-            // 편집 화면의 제목("HKG → DAD")이 있는 왼쪽 위 자리
-            let k: CGFloat = 0.3
-            return CGRect(x: 16, y: PrintOverlay.safeTop + 12, width: center.width * k, height: center.height * k)
+        case .stub: return app.stubFrame.width > 0 ? app.stubFrame : center
+        case .cell: return app.cellFrames[hop.id] ?? center
+        case .below:
+            // 같은 크기 그대로 화면 아래 가장자리 밖
+            return center.offsetBy(dx: 0, dy: PrintOverlay.screenH - center.minY + 24)
         }
     }
 }
@@ -284,11 +310,17 @@ struct PrintOverlay: View {
     @State private var open = false
     @State private var out = 0.0
     @State private var placed = false
+    /// 바닥에 닿은 뒤 살짝 튀어 오르는 높이
+    @State private var lift: CGFloat = 0
 
     /// 발권구가 열리면 아일랜드 아래로 이만큼 두꺼워진다
     private static let depth: CGFloat = 46
 
     /// 이 층은 안전 영역을 무시하므로 창의 안전 영역에서 위쪽 여백을 읽는다
+    static var screenH: CGFloat {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.bounds.height ?? 956
+    }
+
     static var safeTop: CGFloat {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow)?.safeAreaInsets.top ?? 0
@@ -304,7 +336,7 @@ struct PrintOverlay: View {
             let w = target.width, h = target.height
             // 종이는 아일랜드 바로 아래에서 나온다. 그 위는 아일랜드가 덮고 있어 티켓을 놓을 수 없다
             let slotY = island?.maxY ?? 0
-            let y = placed ? target.minY : slotY - h + (h * 0.62) * out
+            let y = placed ? target.minY + lift : slotY - h + h * out
             ZStack(alignment: .topLeading) {
                 if let island {
                     // 발권구는 위 끝을 아일랜드에 맞춘 채 아래로 두꺼워진다. 종이는 그 검은 면 위로 나와 구멍 속에서 밀려 나오는 것처럼 보인다
@@ -314,13 +346,12 @@ struct PrintOverlay: View {
                         .frame(width: open ? max(island.width, min(372, geo.size.width - 16)) : island.width, height: slotH)
                         .position(x: island.midX, y: island.minY + slotH / 2)
                 }
-                Image(uiImage: TicketRenderer.image(flight, .front))
+                Image(uiImage: TicketRenderer.image(flight, app.printFace, photo: app.store.photo(flight.photo?.id)))
                     .resizable()
                     .frame(width: w, height: h)
-                    .shadow(color: Color(hex: 0x0F1115, alpha: 0.18), radius: 18, y: 12)
                     .offset(x: target.minX, y: y)
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-                    // 종이는 아일랜드 아래 끝 선 아래로만 보인다. 가림막을 티켓 크기로 잡으면 내려앉는 티켓의 아래, 오른쪽, 그림자가 잘리므로 화면 전체로 잡는다
+                    // 종이는 아일랜드 아래 끝 선 아래로만 보인다. 그림자 없이, 내려앉은 뒤의 목록 카드와 같은 모습으로 나온다
                     .mask(alignment: .top) { Rectangle().padding(.top, slotY) }
             }
         }
@@ -328,11 +359,26 @@ struct PrintOverlay: View {
             withAnimation(Bezier.out.animation(0.32)) { open = true }
             try? await Task.sleep(for: .seconds(0.34))
             Haptics.tap(.soft)
-            withAnimation(Bezier(0.25, 0.8, 0.3, 1).animation(1.3)) { out = 1 }
-            try? await Task.sleep(for: .seconds(1.3 + 0.38))
-            withAnimation(Bezier(0.3, 1.15, 0.4, 1).animation(0.62)) { placed = true }
-            try? await Task.sleep(for: .seconds(0.3))
-            withAnimation(Bezier.out.animation(0.32)) { open = false }
+            // 종이는 프린터처럼 고른 빠르기로 끝까지 밀려 나오고, 다 나오면 그 자리에서 딱 멈춘다
+            withAnimation(Bezier(0.4, 0, 0.92, 0.94).animation(1.05)) { out = 1 }
+            try? await Task.sleep(for: .seconds(1.05 + 0.2))
+            // 잘린 것처럼 붙잡고 있던 데가 끊기면 제자리로 뚝 떨어진다
+            Haptics.tap(.rigid)
+            withAnimation(Bezier(0.55, 0, 1, 0.5).animation(0.3)) { placed = true }
+            // 떨어지는 애니메이션은 다음 화면 갱신에 시작하므로, 바닥에 완전히 닿을 때까지 한 박자 더 기다린다
+            try? await Task.sleep(for: .seconds(0.34))
+            // 바닥에 닿으면 종이답게 가볍게 한 번 튀었다가 앉는다
+            Haptics.tap(.soft)
+            withAnimation(Bezier(0.2, 0.7, 0.4, 1).animation(0.16)) { lift = -14 }
+            try? await Task.sleep(for: .seconds(0.16))
+            withAnimation(Bezier(0.5, 0, 0.8, 0.4).animation(0.15)) { lift = 0 }
+            try? await Task.sleep(for: .seconds(0.15))
+            withAnimation(Bezier(0.2, 0.7, 0.4, 1).animation(0.09)) { lift = -3.5 }
+            try? await Task.sleep(for: .seconds(0.09))
+            withAnimation(Bezier(0.5, 0, 0.8, 0.4).animation(0.09)) { lift = 0 }
+            try? await Task.sleep(for: .seconds(0.12))
+            // 티켓이 다 앉은 다음에야 발권구가 아일랜드로 줄어든다
+            withAnimation(Bezier.out.animation(0.34)) { open = false }
             try? await Task.sleep(for: .seconds(0.36))
             done()
         }

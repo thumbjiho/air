@@ -15,6 +15,17 @@ struct FlightActivityAttributes: ActivityAttributes {
         var arrived: Bool
     }
 
+    /// 두 줄 시계의 한 줄(출발지 시각 또는 도착지 시각). 자리(x)는 카드(371x160pt) 좌표로 미리 계산해 둔다
+    struct ClockRow: Codable, Hashable {
+        struct Tick: Codable, Hashable { var x: Double; var text: String; var alpha: Double }
+        struct Dot: Codable, Hashable { var x: Double; var alpha: Double }
+        var ticks: [Tick]
+        /// 날짜가 바뀌는 자리
+        var dots: [Dot]
+        var start: String
+        var end: String
+    }
+
     var fromCode: String
     var toCode: String
     var flightNo: String
@@ -24,4 +35,5 @@ struct FlightActivityAttributes: ActivityAttributes {
     var arrDate: String
     var depTime: String
     var arrTime: String
+    var rows: [ClockRow]
 }

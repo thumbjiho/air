@@ -9,6 +9,8 @@ struct TicketsView: View {
     @State private var sharing: URL?
     /// 가운데 카드가 움직이는 동안에는 버튼 줄이 잠깐 사라진다
     @State private var moving = false
+    /// 로고 줄의 높이. 격자가 이만큼 내려와 시작한다
+    @State private var headH: CGFloat = 60
 
     private var store: Store { app.store }
 
@@ -17,25 +19,39 @@ struct TicketsView: View {
             let none = store.flights.isEmpty
             VStack(spacing: 0) {
                 brand.padding(.top, 8).padding(.bottom, 14)
+                    // 티켓이 있을 때만 오른쪽 위에 기울기 켜고 끄기가 선다
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .trailing) { if !none { gyroToggle.padding(.trailing, 16) } }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headH = $0 }
                 if none {
                     empty
                 } else if store.listMode == .grid {
-                    wall
+                    // 격자는 아래 층에 깔려 로고 줄 밑으로 지나간다
+                    Color.clear
                 } else {
                     // 가운데 티켓은 원래 크기의 80%로 두어 양옆 티켓이 보이게 한다. 짧은 화면에서는 한 화면에 들어오게 더 줄인다
                     let rest: CGFloat = 8 + 38 + 14 + 40 + 16 + 14 + 44 + 110
                     let fit = max(0.62, min(Self.peek, (geo.size.height - rest) / TicketRenderer.H))
                     // 버튼-티켓-버튼 묶음은 로고와 아래 버튼 줄 사이의 세로 가운데에 선다
                     Spacer(minLength: 0)
-                    topBar.frame(width: TicketRenderer.W * fit).opacity(moving ? 0 : 1).padding(.bottom, 16)
-                    carousel(width: geo.size.width, fit: fit)
-                    bottomBar.frame(width: TicketRenderer.W * fit).opacity(moving ? 0 : 1).padding(.top, 14)
+                    Group {
+                        topBar.frame(width: TicketRenderer.W * fit).opacity(moving ? 0 : 1).padding(.bottom, 16)
+                        carousel(width: geo.size.width, fit: fit)
+                        bottomBar.frame(width: TicketRenderer.W * fit).opacity(moving ? 0 : 1).padding(.top, 14)
+                    }
+                    .transition(Self.swap)
                     Spacer(minLength: 0)
                     // 아래 버튼 줄(높이 60, 아래 여백 10)이 덮는 자리에, 로고 아래 여백(14)만큼 더 비워 위아래로 보이는 간격을 맞춘다
                     Color.clear.frame(height: 70 + 14)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // 격자는 로고 줄 밑에 깔리고, 처음에는 로고 줄 아래에서 시작한다. 로고 줄은 배경 없이 그 위에 떠 있어 카드가 잘리지 않고 밑으로 지나간다
+            .background(alignment: .top) {
+                if !none && store.listMode == .grid {
+                    wall(top: headH).transition(Self.swap)
+                }
+            }
         }
         .photosPicker(isPresented: $pickingPhoto, selection: $picked, matching: .images)
         .onChange(of: picked) { _, item in
@@ -44,20 +60,39 @@ struct TicketsView: View {
             Task { await attach(item) }
         }
         .sheet(item: $sharing) { url in ShareSheet(items: [url]).presentationDetents([.medium, .large]) }
-        .onAppear { Motion.shared.start() }
-        .onDisappear { Motion.shared.stop() }
+        .onAppear { if store.tiltOn { Motion.shared.start() } }
+        .onDisappear { if store.tiltOn { Motion.shared.stop() } }
+        .onChange(of: store.tiltOn) { _, on in if on { Motion.shared.start() } else { Motion.shared.stop() } }
     }
+
+    /// 격자와 한 장 보기를 오갈 때 날아가는 티켓 말고 나머지가 바뀌는 모양.
+    /// 떠나는 쪽은 짧게 사라지고, 오는 쪽은 조금 늦게 천천히 나타나 날아가는 티켓과 함께 자리 잡는다
+    private static let swap = AnyTransition.asymmetric(
+        insertion: .opacity.combined(with: .scale(scale: 0.97)).animation(.easeInOut(duration: 0.48).delay(0.1)),
+        removal: .opacity.animation(.easeOut(duration: 0.22))
+    )
 
     // MARK: 머리
 
     private var brand: some View {
-        HStack(spacing: 10) {
-            PlaneShape(angle: .degrees(-45), scale: 1.15)
-                .fill(Color.white)
-                .frame(width: 38, height: 38)
-                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.ink))
-            Text("Airchive").ui(32, 38, .bold, .ink).tracking(-1.7)
+        Text("Airchive").ui(32, 38, .bold, .ink).tracking(-1.7)
+    }
+
+    /// 켜면 가운데 티켓이 기기를 기울인 쪽으로 기운다
+    private var gyroToggle: some View {
+        let on = store.tiltOn
+        return Button {
+            Haptics.tap()
+            withAnimation(.easeOut(duration: 0.2)) { store.tiltOn.toggle() }
+        } label: {
+            AppIcon.gyro.view(18)
+                .foregroundStyle(on ? Color.white : Color.muted)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(on ? Color.ink : Color.field))
+                .contentShape(Circle())
         }
+        .buttonStyle(PressStyle(scale: 0.92))
+        .accessibilityLabel(on ? "기울기 끄기" : "기울기 켜기")
     }
 
     private var empty: some View {
@@ -86,8 +121,11 @@ struct TicketsView: View {
                 } else {
                     MiniButton(title: "편집", icon: .pen) { if !app.busy { app.edit(f.id) } }
                 }
+                // 편집과 더 보기를 티켓 양끝으로 벌려, 서로 잘못 누르지 않게 한다
+                Spacer(minLength: 0)
                 Menu {
                     if ready && f.kept { Button("원상복구", systemImage: "arrow.counterclockwise") { restore(f) } }
+                    if f.kept && f.photo != nil { Button("사진 없애기", systemImage: "rectangle.badge.minus") { removePhoto(f) } }
                     if ready && !f.kept { Button("비행 완료", systemImage: "airplane") { finishFlight(f) } }
                     Button("삭제", systemImage: "trash", role: .destructive) { delete(f) }
                 } label: {
@@ -149,15 +187,17 @@ struct TicketsView: View {
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { r in
             app.centerFrame = CGRect(x: r.midX - cardW / 2, y: r.minY, width: cardW, height: cardH)
         }
+        // 손으로 넘기는 동안만 버튼을 감춘다. 코드로 옮길 때(.animating)는 목록이 바뀌며 끝나면 idle이 오지 않을 때가 있다
         .onScrollPhaseChange { _, phase in
-            withAnimation(.easeOut(duration: phase == .idle ? 0.22 : 0.1)) { moving = phase != .idle }
+            let m = phase == .tracking || phase == .interacting || phase == .decelerating
+            if m != moving { withAnimation(.easeOut(duration: m ? 0.1 : 0.22)) { moving = m } }
         }
     }
 
     @ViewBuilder
     private func card(_ f: Flight, width cardW: CGFloat, containerW: CGFloat, step: CGFloat) -> some View {
         let center = f.id == app.carId
-        let tilt = center && !app.busy ? (x: Motion.shared.x, y: Motion.shared.y) : (x: 0.0, y: 0.0)
+        let tilt = center && !app.busy && store.tiltOn ? (x: Motion.shared.x, y: Motion.shared.y) : (x: 0.0, y: 0.0)
         Group {
             if app.regrowing == f.id {
                 RegrowCard(flight: f, width: cardW) { app.regrowing = nil; app.busy = false }
@@ -203,26 +243,38 @@ struct TicketsView: View {
 
     // MARK: 격자
 
-    private var wall: some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 16) {
-                ForEach(store.flights) { f in
-                    GeometryReader { g in
-                        TicketCardView(flight: f, flip: store.flips[f.id], width: g.size.width)
-                    }
-                    .aspectRatio(TicketRenderer.W / TicketRenderer.H, contentMode: .fit)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        guard !app.busy else { return }
-                        app.carId = f.id
-                        withAnimation(Bezier.out.animation(0.42)) { store.listMode = .carousel }
+    private func wall(top: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 16) {
+                    ForEach(store.flights) { f in
+                        GeometryReader { g in
+                            TicketCardView(flight: f, flip: store.flips[f.id], width: g.size.width)
+                        }
+                        .aspectRatio(TicketRenderer.W / TicketRenderer.H, contentMode: .fit)
+                        // 한 장씩 보기와 오갈 때 날아가는 티켓이 이 자리를 쓴다
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { app.cellFrames[f.id] = $0 }
+                        .opacity(app.hidden.contains(f.id) ? 0 : 1)
+                        .id(f.id)
+                        .contentShape(Rectangle())
+                        .onTapGesture { app.switchList(.carousel, id: f.id) }
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, top)
+                .padding(.bottom, 130)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 130)
+            .scrollIndicators(.hidden)
+            // 스크롤 칸은 안전 영역 안에 두고, 카드는 칸 밖(상태 막대 밑)까지 그려지게 한다.
+            // 안전 영역을 무시하면 전환하는 동안에만 위쪽 여백이 한 번 더 붙었다가 끝날 때 떨어져 격자가 튄다
+            .scrollClipDisabled()
+            .scrollDisabled(app.busy)
+            // 한 장씩 보던 티켓이 격자 밖에 있으면 그 칸이 보이게 옮긴다
+            .onAppear {
+                guard let id = app.carId else { return }
+                proxy.scrollTo(id, anchor: .center)
+            }
         }
-        .scrollIndicators(.hidden)
     }
 
     // MARK: 동작
@@ -234,36 +286,27 @@ struct TicketsView: View {
     }
 
     private func delete(_ f: Flight) {
-        app.confirmDelete(f) {
-            // 캐러셀에서는 티켓이 종이비행기로 접혀 날아가거나, 접고 또 접혀 툭 떨어진다
-            guard let host = TossStage.shared.view, app.centerFrame.width > 0, app.screen == .tickets, store.listMode == .carousel else { app.drop(f.id); return }
-            app.busy = true
-            store.flips[f.id] = nil
-            let image = TicketRenderer.image(f, f.kept ? .keptFront : .front), paper = TicketTheme.of(f.color).card
-            let finish = { app.drop(f.id); app.busy = false }
-            // 한 박자 뒤에 원래 카드를 감추고 접기 시작한다(뒤집혀 있던 카드가 앞면으로 돌아올 틈)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                app.hidden.insert(f.id)
-                // 보관한 위 조각은 가로로 길어 비행기로 접지 않고 늘 접어 떨어뜨린다
-                if f.kept {
-                    let H = TicketRenderer.H
-                    PaperToss.halves(in: host, frame: app.centerFrame, image: image, paper: paper,
-                                     band: (TicketRenderer.keptTop / H)...((TicketRenderer.keptTop + TicketRenderer.ny) / H), completion: finish)
-                } else if Double.random(in: 0..<1) < 0.3 {
-                    PaperToss.halves(in: host, frame: app.centerFrame, image: image, paper: paper, band: nil, completion: finish)
-                } else {
-                    PaperToss.plane(in: host, frame: app.centerFrame, image: image, paper: paper, completion: finish)
-                }
-            }
-        }
+        app.confirmDelete(f) { app.toss(f) }
     }
 
     private func restore(_ f: Flight) {
         app.ask(ConfirmRequest(title: "티켓을 원상복구할까요?", text: "뜯기 전의 온전한 티켓으로 돌아갑니다.", ok: "원상복구") {
             app.busy = true
             store.flips[f.id] = nil
-            store.update(f.id) { $0.kept = false }
+            // 뜯기 전으로 돌아가므로 뒷면에 끼운 사진도 뺀다. 두면 다시 날고 보관했을 때 예전 사진이 붙어 나온다
+            let old = store.flight(f.id)?.photo?.id
+            store.update(f.id) { $0.kept = false; $0.photo = nil }
+            if let old { store.dropPhoto(old) }
             app.regrowing = f.id
+        })
+    }
+
+    /// 뒷면에 끼운 사진을 빼고 빈 뒷면으로 돌아간다
+    private func removePhoto(_ f: Flight) {
+        app.ask(ConfirmRequest(title: "사진을 없앨까요?", text: "티켓 뒷면에 끼운 사진이 빠집니다.", ok: "없애기", danger: true) {
+            guard let old = store.flight(f.id)?.photo?.id else { return }
+            store.update(f.id) { $0.photo = nil }
+            store.dropPhoto(old)
         })
     }
 
@@ -288,10 +331,8 @@ struct TicketsView: View {
         let old = f.photo?.id
         store.update(id) { $0.photo = place }
         if let old { store.dropPhoto(old) }
-        // 사진을 끼운 뒷면이 보이도록 카드를 뒤집는다
-        if store.flips[id] == nil {
-            withAnimation(flipCurve.animation(0.7)) { store.flips[id] = Bool.random() ? 180 : -180 }
-        }
+        // 사진을 끼운 뒷면이 발권구에서 인쇄되어 나온다
+        app.printPhoto(id)
     }
 }
 
