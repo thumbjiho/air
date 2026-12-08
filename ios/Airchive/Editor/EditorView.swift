@@ -28,9 +28,10 @@ struct EditorView: View {
         return c
     }()
 
-    /// 비행시간이나 도착 일시, 편명·항공사·공항을 넣는 동안에는 나머지를 모두 감추고, 넣는 값만 자판(또는 달력) 위 빈 곳에 크게 띄운다
-    private var focusMode: Bool { popup == .dur || arrPicking || focus != nil }
+    /// 출발·도착 일시와 비행시간, 편명·항공사·공항을 넣는 동안에는 나머지를 모두 감추고, 넣는 값만 자판(또는 달력) 위 빈 곳에 크게 띄운다
+    private var focusMode: Bool { popup != nil || focus != nil }
     private var arrPicking: Bool { popup == .arrDate || popup == .arrTime }
+    private var depPicking: Bool { popup == .depDate || popup == .depTime }
 
     var body: some View {
         ZStack {
@@ -63,8 +64,8 @@ struct EditorView: View {
             if focus != nil {
                 HStack {
                     Spacer()
-                    Button { hideKeyboard() } label: {
-                        Text("완료").ui(16, 22, .semibold, .ink).padding(.horizontal, 16).frame(height: 44)
+                    Button { if focus == .no { focus = .airline } else { hideKeyboard() } } label: {
+                        Text(focus == .no ? "다음" : "완료").ui(16, 22, .semibold, .ink).padding(.horizontal, 16).frame(height: 44)
                     }
                     .buttonStyle(.plain)
                 }
@@ -124,7 +125,6 @@ struct EditorView: View {
         labeled("출발 일시 (현지)", required: true) {
             dateRow(f.dep, date: .depDate, time: .depTime, locked: false)
         }
-        if popup == .depDate || popup == .depTime { picker(for: .dep) }
         }
 
         // 비행시간과 도착 일시는 한 줄에 둔다. 어느 쪽을 누르느냐가 곧 무엇을 기준으로 넣을지다
@@ -171,15 +171,28 @@ struct EditorView: View {
                     .opacity(focus != nil ? 1 : 0)
                     .allowsHitTesting(focus != nil)
                 // 큰 숫자는 자판이든 달력이든 아래가 바뀌어도 늘 같은 높이에 둔다
-                VStack(spacing: 30) {
-                    PillSegment(items: [(ArrivalMode.dur, "비행시간"), (ArrivalMode.arr, "도착 일시")],
-                                selection: Binding(get: { arrPicking ? .arr : .dur }, set: { switchFocus($0) }), fill: true)
-                        .frame(width: 236)
-                    ZStack {
-                        if arrPicking { arrivalBig(f).transition(.opacity) } else { durationBig(f).transition(.opacity) }
+                ZStack(alignment: .top) {
+                    if depPicking {
+                        VStack(spacing: 30) {
+                            // 세그먼트와 같은 높이를 차지해 큰 숫자가 도착 화면과 같은 자리에 온다
+                            Text("출발 일시 (현지)").ui(15, 20, .semibold, .muted).frame(height: 44)
+                            departureBig(f)
+                        }
+                        .transition(.opacity)
+                    } else {
+                        VStack(spacing: 30) {
+                            PillSegment(items: [(ArrivalMode.dur, "비행시간"), (ArrivalMode.arr, "도착 일시")],
+                                        selection: Binding(get: { arrPicking ? .arr : .dur }, set: { switchFocus($0) }), fill: true)
+                                .frame(width: 236)
+                            ZStack {
+                                if arrPicking { arrivalBig(f).transition(.opacity) } else { durationBig(f).transition(.opacity) }
+                            }
+                            .animation(.easeOut(duration: 0.2), value: arrPicking)
+                        }
+                        .transition(.opacity)
                     }
-                    .animation(.easeOut(duration: 0.2), value: arrPicking)
                 }
+                .animation(.easeOut(duration: 0.2), value: depPicking)
                 .padding(.top, geo.size.height * 0.17)
                 .opacity(focus == nil ? 1 : 0)
             }
@@ -188,20 +201,22 @@ struct EditorView: View {
                     VStack(spacing: 0) {
                         HStack {
                             Spacer()
-                            Button { close() } label: {
-                                Text("완료").ui(16, 22, .semibold, .ink).padding(.horizontal, 16).frame(height: 44)
+                            // 출발 일시는 날짜 → 시각 → 비행시간(또는 도착 일시) 차례로 이어 넣는다
+                            Button { depPicking ? next() : close() } label: {
+                                Text(depPicking ? "다음" : "완료").ui(16, 22, .semibold, .ink).padding(.horizontal, 16).frame(height: 44)
+                                    .contentTransition(.opacity)
                             }
                             .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 8)
-                        // 비행시간은 시간·분 휠, 도착 일시는 달력이나 시각 휠
+                        // 비행시간은 시간·분 휠, 출발·도착 일시는 달력이나 시각 휠
                         Group {
                             if popup == .dur {
                                 DurationWheel(minutes: Binding(get: { f.durH * 60 + f.durM },
                                                                set: { m in change { $0.durH = m / 60; $0.durM = m % 60 } }))
                                     .frame(height: 216)
                             } else {
-                                picker(for: .arr, docked: true)
+                                picker(for: depPicking ? .dep : .arr, docked: true)
                             }
                         }
                         .padding(.bottom, 8)
@@ -256,6 +271,24 @@ struct EditorView: View {
             g.mode = .arr
         }
         withAnimation(Bezier.out.animation(0.3)) { popup = .arrDate }
+    }
+
+    private func departureBig(_ f: Flight) -> some View {
+        let w = f.dep
+        let place = [f.from.code, f.from.place].filter { !$0.isEmpty }.joined(separator: " ")
+        return bigLayout("\(TimeCalc.weekday(w))요일" + (place.isEmpty ? "" : " · \(place) 출발")) {
+            HStack(alignment: .firstTextBaseline, spacing: 22) {
+                bigChoice(dateText(w), on: popup == .depDate) { pick(.depDate) }
+                bigChoice(timeText(w), on: popup == .depTime) { pick(.depTime) }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    /// 출발 일시의 "다음": 날짜 다음은 시각, 시각 다음은 비행시간이나 도착 일시(지금 기준으로 삼은 쪽)
+    private func next() {
+        if popup == .depDate { pick(.depTime); return }
+        if app.draft.mode == .arr { startArrival() } else { startDuration() }
     }
 
     private func arrivalBig(_ f: Flight) -> some View {
@@ -377,9 +410,16 @@ struct EditorView: View {
     private var textBig: some View {
         let key = focus ?? lastKey
         return VStack(spacing: 26) {
-            PillSegment(items: key.pair.map { ($0, Self.label($0)) },
-                        selection: Binding(get: { key }, set: { focus = $0 }), fill: true)
-                .frame(width: 236)
+            // 공항은 출발과 도착을 세그먼트로 오가고, 편명과 항공사는 제목만 두고 "다음"으로 넘어간다
+            Group {
+                if key.side != nil {
+                    PillSegment(items: key.pair.map { ($0, Self.label($0)) },
+                                selection: Binding(get: { key }, set: { focus = $0 }), fill: true)
+                } else {
+                    Text(Self.label(key)).ui(15, 20, .semibold, .muted).contentTransition(.opacity)
+                }
+            }
+            .frame(width: 236, height: 44)
             ZStack {
                 // 네 칸을 모두 두어야 세그먼트로 바꿀 때 바로 그 칸에 자판이 붙는다. 보이는 건 지금 칸 하나다
                 ForEach([Key.no, .airline, .from, .to], id: \.self) { k in
@@ -391,7 +431,8 @@ struct EditorView: View {
                         // 편명과 공항 코드는 영문으로 넣으므로 처음부터 영문 자판을 띄운다. 항공사는 한글로 쓸 수 있다
                         .keyboardType(k == .airline ? .default : .asciiCapable)
                         .autocorrectionDisabled()
-                        .submitLabel(.done)
+                        .submitLabel(k == .no ? .next : .done)
+                        .onSubmit { if k == .no { focus = .airline } }
                         .focused($focus, equals: k)
                         .onChange(of: fromText) { _, v in if k == .from { typed(.from, v) } }
                         .onChange(of: toText) { _, v in if k == .to { typed(.to, v) } }
@@ -598,7 +639,7 @@ struct EditorView: View {
                         Text(item.1)
                             .ui(14, 20, on ? .semibold : .medium, on ? .white : .ink)
                             .padding(.horizontal, 16)
-                            .frame(height: 40)
+                            .frame(height: 44)
                             .background(Capsule().fill(on ? Color.ink : Color.field))
                             .contentShape(Capsule())
                     }

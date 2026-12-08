@@ -48,16 +48,18 @@ struct RootView: View {
                     .transition(.opacity)
                     .zIndex(11)
             }
-            if app.splashing {
-                SplashView { app.splashing = false }
-                    .zIndex(12)
-            }
             if let r = app.confirm {
                 ConfirmOverlay(request: r) { yes in
                     app.confirm = nil
                     if yes { r.action() }
                 }
                 .zIndex(10)
+            }
+            if app.splashing {
+                SplashOverlay { app.splashing = false }
+                    .allowsHitTesting(false)
+                    .transition(.identity)
+                    .zIndex(20)
             }
         }
         .animation(.easeOut(duration: 0.18), value: app.confirm?.id)
@@ -208,7 +210,7 @@ struct DockView: View {
     private var right: some View {
         switch app.dock {
         case .tickets:
-            fab(.plus) { app.newTicket() }.away(store.flights.isEmpty)
+            fab(.plus, filled: true) { app.newTicket() }.away(store.flights.isEmpty)
         case .make:
             fab(.close) { app.closeEditor() }
         case .sim:
@@ -217,10 +219,19 @@ struct DockView: View {
         }
     }
 
-    private func fab(_ icon: AppIcon, action: @escaping () -> Void) -> some View {
+    /// filled: 검은 단추에 흰 아이콘. 새 티켓 만들기처럼 눈에 잘 띄어야 하는 단추에 쓴다
+    private func fab(_ icon: AppIcon, filled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            // 흰 아이콘에 색을 곱해 입힌다. 불을 끄고 켤 때 색이 섞여 가며 바뀐다
-            icon.view(21).foregroundStyle(Color.white).colorMultiply(dark ? Color(hex: 0xE6E8EE) : Color.ink).glassCircle(dark: dark)
+            if filled {
+                icon.view(21).foregroundStyle(Color.white)
+                    .frame(width: 60, height: 60)
+                    .background(Circle().fill(Color.ink))
+                    .shadow(color: Color(hex: 0x0F1115, alpha: 0.22), radius: 14, y: 8)
+                    .contentShape(Circle())
+            } else {
+                // 흰 아이콘에 색을 곱해 입힌다. 불을 끄고 켤 때 색이 섞여 가며 바뀐다
+                icon.view(21).foregroundStyle(Color.white).colorMultiply(dark ? Color(hex: 0xE6E8EE) : Color.ink).glassCircle(dark: dark)
+            }
         }
         .buttonStyle(PressStyle(scale: 0.92))
     }
@@ -298,6 +309,7 @@ struct HopOverlay: View {
         TicketCardView(flight: flight, flip: carryFlip ? app.store.flips[flight.id] : nil, width: r.width)
             // 불을 끈 기내에서는 티켓도 어둑하다
             .colorMultiply(Color(white: (spot == .sim || spot == .stub) && app.store.lightsOff ? 0.72 : 1))
+            .ticketShadow(r.width / TicketRenderer.W)
             // 보관하는 조각은 비뚤게 놓인 그대로 떠난다. 보관한 티켓 그림에서 조각은 한가운데에 있으므로 가운데를 축으로 돈다
             .rotationEffect(.degrees(there ? 0 : hop.tilt))
             .position(x: r.midX, y: r.midY)
@@ -344,9 +356,11 @@ struct PrintOverlay: View {
     @State private var lift: CGFloat = 0
     /// 사진만 인쇄할 때 나오는 종이. 매 프레임 다시 그리지 않도록 한 번만 그려 둔다
     @State private var sheet: UIImage?
-    /// 사진만 인쇄하는지. 사진이 앉아 클립에 끼워진 뒤에도 끝까지 같은 모습을 유지하도록 처음에 정해 둔다
+    /// 사진만 인쇄하는지. 처음에 정해 두어 클립이 물린 뒤에도 끝까지 같은 모습을 유지한다
     @State private var photoMode = false
-    /// 사진이 클립에 끼워져 카드가 직접 그리게 되었는지. 그 뒤로는 위에 겹친 종이를 치워 클립이 가려지지 않게 한다
+    /// 크게 인쇄된 사진이 뒷면 제자리 크기로 줄어 앉았는지
+    @State private var shrunk = false
+    /// 사진이 클립에 물려 카드가 직접 그리게 되었는지. 그 뒤로는 겹친 사진을 치워 클립이 가려지지 않게 한다
     @State private var clipped = false
 
     /// 발권구가 열리면 아일랜드 아래로 이만큼 두꺼워진다
@@ -376,33 +390,42 @@ struct PrintOverlay: View {
             ZStack(alignment: .topLeading) {
                 if let island {
                     // 발권구는 위 끝을 아일랜드에 맞춘 채 아래로 두꺼워진다. 종이는 그 검은 면 위로 나와 구멍 속에서 밀려 나오는 것처럼 보인다
+                    // 사진을 인쇄할 때는 크게 나오는 사진이 들어가도록 화면 폭 가득 넓어진다
                     let slotH = open ? island.height + Self.depth : island.height
+                    let wide = photoMode ? geo.size.width - 12 : max(island.width, min(372, geo.size.width - 16))
                     Capsule()
                         .fill(Color.black)
-                        .frame(width: open ? max(island.width, min(372, geo.size.width - 16)) : island.width, height: slotH)
+                        .frame(width: open ? wide : island.width, height: slotH)
                         .position(x: island.midX, y: island.minY + slotH / 2)
                 }
                 if photoMode, let p = flight.photo {
-                    // 사진만 곧게 인쇄되어 나온 뒤, 뒷면으로 돌아선 카드의 제자리로 떨어지며 기울어 앉는다
-                    let fit = w / TicketRenderer.W, pw = p.w * fit, ph = p.h * fit
+                    // 사진은 화면 폭 가득 곧게 인쇄되어 나와 잘 보이게 머문 뒤, 뒷면 제자리 크기로 줄며 기울어 앉는다
+                    let fit = w / TicketRenderer.W
+                    let big = min((geo.size.width - 40) / p.w, geo.size.height * 0.52 / p.h)
+                    let k = shrunk ? fit : big
+                    let pw = p.w * k, ph = p.h * k
                     let landing = CGPoint(x: target.minX + p.cx * fit, y: target.minY + p.cy * fit)
-                    let mid = placed ? CGPoint(x: landing.x, y: landing.y + lift) : CGPoint(x: island?.midX ?? geo.size.width / 2, y: slotY - ph / 2 + ph * out)
+                    let bigH = p.h * big
+                    let mid = shrunk ? landing : CGPoint(x: island?.midX ?? geo.size.width / 2, y: slotY - bigH / 2 + bigH * out)
                     Image(uiImage: sheet ?? UIImage())
                         .resizable()
                         .frame(width: pw, height: ph)
-                        .rotationEffect(.degrees(placed ? p.rot : 0))
+                        // 카드 뒷면에 그려진 사진과 같은 그림자
+                        .shadow(color: Color(hex: 0x0F1115, alpha: 0.2), radius: 2.4 * k, y: 2 * k)
+                        .rotationEffect(.degrees(shrunk ? p.rot : 0))
                         .position(mid)
                         .opacity(clipped ? 0 : 1)
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                         .mask(alignment: .top) { Rectangle().padding(.top, slotY) }
                 } else {
-                    Image(uiImage: TicketRenderer.image(flight, app.printFace, photo: app.store.photo(flight.photo?.id)))
-                        .resizable()
-                        .frame(width: w, height: h)
-                        .offset(x: target.minX, y: y)
-                        .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-                        // 종이는 아일랜드 아래 끝 선 아래로만 보인다. 그림자 없이, 내려앉은 뒤의 목록 카드와 같은 모습으로 나온다
-                        .mask(alignment: .top) { Rectangle().padding(.top, slotY) }
+                Image(uiImage: TicketRenderer.image(flight, .front))
+                    .resizable()
+                    .frame(width: w, height: h)
+                    .ticketShadow(w / TicketRenderer.W)
+                    .offset(x: target.minX, y: y)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                    // 종이는 아일랜드 아래 끝 선 아래로만 보인다. 가림막을 티켓 크기로 잡으면 내려앉는 티켓의 아래, 오른쪽, 그림자가 잘리므로 화면 전체로 잡는다
+                    .mask(alignment: .top) { Rectangle().padding(.top, slotY) }
                 }
             }
         }
@@ -410,6 +433,8 @@ struct PrintOverlay: View {
             if app.pinning == flight.id, let p = flight.photo {
                 photoMode = true
                 sheet = KeptRenderer.photoImage(p, photo: app.store.photo(p.id))
+                await printPhoto()
+                return
             }
             withAnimation(Bezier.out.animation(0.32)) { open = true }
             try? await Task.sleep(for: .seconds(0.34))
@@ -432,15 +457,31 @@ struct PrintOverlay: View {
             try? await Task.sleep(for: .seconds(0.09))
             withAnimation(Bezier(0.5, 0, 0.8, 0.4).animation(0.09)) { lift = 0 }
             try? await Task.sleep(for: .seconds(0.12))
-            // 사진이 다 앉으면 바로 클립이 끼워진다
-            if photoMode {
-                app.clipPhoto()
-                clipped = true
-            }
             // 티켓이 다 앉은 다음에야 발권구가 아일랜드로 줄어든다
             withAnimation(Bezier.out.animation(0.34)) { open = false }
             try? await Task.sleep(for: .seconds(0.36))
             done()
         }
+    }
+
+    /// 사진 인쇄: 발권구가 화면 폭 가득 열리고, 사진이 크게 인쇄되어 나와 잠시 머문 뒤, 제자리 크기로 줄어 앉고 클립이 물린다
+    private func printPhoto() async {
+        withAnimation(Bezier.out.animation(0.36)) { open = true }
+        try? await Task.sleep(for: .seconds(0.38))
+        Haptics.tap(.soft)
+        withAnimation(Bezier(0.4, 0, 0.92, 0.94).animation(1.1)) { out = 1 }
+        try? await Task.sleep(for: .seconds(1.1))
+        // 다 나온 사진을 잘 볼 수 있게 잠시 그대로 둔다
+        try? await Task.sleep(for: .seconds(0.7))
+        // 뒷면의 사진 자리로 줄어들며 내려가 앉는다
+        withAnimation(Bezier(0.45, 0, 0.2, 1).animation(0.6)) { shrunk = true }
+        try? await Task.sleep(for: .seconds(0.62))
+        // 카드가 사진을 넘겨받고 클립을 내려 물린다
+        app.clipPhoto()
+        clipped = true
+        withAnimation(Bezier.out.animation(0.34)) { open = false }
+        // 클립이 물리는 동안은 조작을 막는다
+        try? await Task.sleep(for: .seconds(0.6))
+        done()
     }
 }

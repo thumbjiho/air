@@ -420,17 +420,17 @@ enum TicketRenderer {
 
     private static let cache = NSCache<NSString, UIImage>()
 
-    private static func key(_ f: Flight, _ face: Face, _ scale: CGFloat) -> NSString {
+    private static func key(_ f: Flight, _ face: Face, _ scale: CGFloat, _ parts: KeptParts) -> NSString {
         var g = f
         g.id = ""
         if face != .keptFront && face != .keptBack { g.photo = nil; g.kept = false }
         var h = Hasher()
-        h.combine(g); h.combine(face); h.combine(scale)
+        h.combine(g); h.combine(face); h.combine(scale); h.combine(parts)
         return "\(h.finalize())" as NSString
     }
 
-    static func image(_ f: Flight, _ face: Face, photo: UIImage? = nil, scale: CGFloat = 3) -> UIImage {
-        let k = key(f, face, scale)
+    static func image(_ f: Flight, _ face: Face, photo: UIImage? = nil, scale: CGFloat = 3, parts: KeptParts = .all) -> UIImage {
+        let k = key(f, face, scale, parts)
         if let hit = cache.object(forKey: k) { return hit }
         let size = face == .look ? CGSize(width: 220, height: 140) : CGSize(width: W, height: H)
         let fmt = UIGraphicsImageRendererFormat()
@@ -442,8 +442,8 @@ enum TicketRenderer {
             case .front: drawFront(g, f)
             case .blank: drawBlank(g, f)
             case .look: drawLook(g, f)
-            case .keptFront: KeptRenderer.drawFront(g, f)
-            case .keptBack: KeptRenderer.drawBack(g, f, photo: photo)
+            case .keptFront: KeptRenderer.drawFront(g, f, parts: parts)
+            case .keptBack: KeptRenderer.drawBack(g, f, photo: photo, parts: parts)
             }
         }
         cache.setObject(img, forKey: k)

@@ -42,12 +42,12 @@ final class AppModel {
     var confirm: ConfirmRequest?
     /// 발권구에서 나오는 중인 티켓
     var printing: String?
-    /// 발권구에서 인쇄되어 나오는 면. 새로 발권하면 앞면, 사진을 끼우면 사진이 든 뒷면
-    var printFace: TicketRenderer.Face = .front
     /// 화면에서 잠깐 감춰 둘 티켓(다른 층에서 대신 그리는 동안)
     var hidden: Set<String> = []
     /// 캐러셀 가운데 카드가 놓인 자리(화면 좌표)
     var centerFrame: CGRect = .zero
+    /// 내 티켓 화면의 로고 자리. 여는 장면의 로고가 이 자리로 온다
+    var brandFrame: CGRect = .zero
     /// 비행 화면에서 티켓이 놓인 자리(화면 좌표)
     var simFrame: CGRect = .zero
     /// 보관할 때 뜯긴 위 조각이 놓여 있던 자리(티켓 한 장 크기로)
@@ -297,17 +297,18 @@ final class AppModel {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.screen = .tickets
-            self.printFace = .front
             self.printing = id
         }
     }
 
-    /// 사진이 인쇄되어 나오는 중인 티켓. 사진이 제자리에 앉아 클립에 끼워지기 전까지 카드는 사진 없이 보인다
-    var pinning: String?
     /// 고른 사진을 불러오는 중
     var loadingPhoto = false
 
-    /// 보관한 티켓에 사진을 끼우면, 카드가 먼저 뒷면으로 돌아선 뒤 사진만 발권구에서 인쇄되어 나와 뒷면 제자리에 떨어지고 클립에 끼워진다
+    /// 사진이 인쇄되어 나오는 중인 티켓. 사진이 제자리에 앉아 클립에 물리기 전까지 카드는 사진 없이 조각만 보인다
+    var pinning: String?
+
+    /// 보관한 티켓에 사진을 끼우면, 카드가 먼저 뒷면으로 돌아선 뒤 사진만 발권구에서 크게 인쇄되어 나온다.
+    /// 잘 보이게 잠시 머문 뒤 뒷면 제자리 크기로 줄어 앉고, 클립이 내려와 물린다
     func printPhoto(_ id: String) {
         guard printing == nil else { return }
         busy = true
@@ -315,16 +316,12 @@ final class AppModel {
         let turn = store.flips[id] == nil
         if turn { withAnimation(flipCurve.animation(0.6)) { store.flips[id] = Bool.random() ? 180 : -180 } }
         DispatchQueue.main.asyncAfter(deadline: .now() + (turn ? 0.55 : 0)) { [weak self] in
-            guard let self else { return }
-            self.printFace = .keptBack
-            self.printing = id
+            self?.printing = id
         }
     }
 
-    /// 인쇄된 사진이 제자리에 앉으면 클립이 끼워진 뒷면으로 바뀐다
+    /// 인쇄된 사진이 제자리에 앉으면 카드가 사진을 그리고 클립을 내려 물린다
     func clipPhoto() {
-        guard pinning != nil else { return }
-        Haptics.tap(.rigid)
         pinning = nil
     }
 

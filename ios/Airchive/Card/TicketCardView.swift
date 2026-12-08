@@ -31,25 +31,69 @@ struct TicketCardView: View {
     var flip: FlipTurn?
     var width: CGFloat = TicketRenderer.W
     @State private var lean = 0.0
+    /// 사진을 막 끼운 동안에는 사진과 클립을 따로 그려 차례로 들어오게 한다
+    @State private var layered = false
+    @State private var photoIn = 1.0
+    @State private var clipIn = 1.0
 
     var body: some View {
-        let h = width * TicketRenderer.H / TicketRenderer.W
-        // 사진이 인쇄되어 나오는 동안에는 아직 끼우지 않은 것처럼 그린다
-        let flight = app.pinning == self.flight.id ? self.flight.withoutPhoto : self.flight
-        Image(uiImage: TicketRenderer.image(flight, flight.kept ? .keptFront : .front))
-            .resizable()
-            .frame(width: width, height: h)
-            .modifier(Flip3D(angle: flip ?? 0, lean: lean) {
-                Image(uiImage: TicketRenderer.image(flight, flight.kept ? .keptBack : .blank, photo: app.store.photo(flight.photo?.id)))
-                    .resizable()
-                    .frame(width: width, height: h)
-            })
+        face(front: true)
+            .modifier(Flip3D(angle: flip ?? 0, lean: lean) { face(front: false) })
             .onChange(of: flip) { lean = Double.random(in: -0.3...0.3) }
+            // 발권구에서 인쇄된 사진이 제자리에 앉으면 클립만 내려와 물린다(사진은 이미 제자리에 있다)
+            .onChange(of: app.pinning == flight.id) { was, now in
+                guard was, !now, flight.photo != nil else { return }
+                layered = true
+                photoIn = 1
+                clipIn = 0
+                withAnimation(Bezier.overshoot.animation(0.42)) { clipIn = 1 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { Haptics.tap(.rigid) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { layered = false }
+            }
+            .onChange(of: flight.photo?.id) { _, id in
+                // 인쇄되어 나오는 사진은 위에서 따로 들어온다
+                guard id != nil, app.pinning != flight.id else { return }
+                layered = true
+                photoIn = 0
+                clipIn = 0
+                // 카드가 뒷면으로 돈 다음 사진이 밀려 들어오고, 그 위에 클립이 내려와 물린다
+                withAnimation(Bezier.out.animation(0.5).delay(0.3)) { photoIn = 1 }
+                withAnimation(Bezier.overshoot.animation(0.42).delay(0.7)) { clipIn = 1 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.25) { layered = false }
+            }
     }
-}
 
-extension Flight {
-    var withoutPhoto: Flight { var f = self; f.photo = nil; return f }
+    @ViewBuilder
+    private func face(front: Bool) -> some View {
+        let k = width / TicketRenderer.W
+        let kind: TicketRenderer.Face = flight.kept ? (front ? .keptFront : .keptBack) : (front ? .front : .blank)
+        let photo = front ? nil : app.store.photo(flight.photo?.id)
+        if app.pinning == flight.id, flight.kept, flight.photo != nil {
+            // 사진이 인쇄되어 나오는 동안에는 조각만 보인다
+            part(kind, .stub, photo)
+        } else if layered, flight.kept, flight.photo != nil {
+            let stub = part(kind, .stub, photo)
+            let picture = part(kind, .photo, photo)
+                .scaleEffect(0.94 + 0.06 * photoIn)
+                .offset(y: (1 - photoIn) * 28 * k)
+                .opacity(photoIn)
+            ZStack {
+                // 앞에서는 사진이 조각 밑에 깔리고, 뒤에서는 조각 위에 놓인다
+                if front { picture; stub } else { stub; picture }
+                part(kind, .wire, photo)
+                    .offset(y: -(1 - clipIn) * 30 * k)
+                    .opacity(min(1, clipIn * 2.5))
+            }
+        } else {
+            part(kind, .all, photo)
+        }
+    }
+
+    private func part(_ kind: TicketRenderer.Face, _ parts: KeptParts, _ photo: UIImage?) -> some View {
+        Image(uiImage: TicketRenderer.image(flight, kind, photo: photo, parts: parts))
+            .resizable()
+            .frame(width: width, height: width * TicketRenderer.H / TicketRenderer.W)
+    }
 }
 
 /// 카드를 뒤집을 때 쓰는 가감속

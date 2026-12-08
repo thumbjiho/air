@@ -11,6 +11,8 @@ struct TicketsView: View {
     @State private var moving = false
     /// 로고 줄의 높이. 격자가 이만큼 내려와 시작한다
     @State private var headH: CGFloat = 60
+    /// 캐러셀이 가운데 카드에 자리를 잡은 뒤에야 보인다. 그 전에 그리면 첫 장에서 건너뛰는 한 프레임이 보인다
+    @State private var settled = false
 
     private var store: Store { app.store }
 
@@ -36,9 +38,12 @@ struct TicketsView: View {
                     Spacer(minLength: 0)
                     Group {
                         topBar.frame(width: TicketRenderer.W * fit).opacity(moving ? 0 : 1).padding(.bottom, 16)
-                        carousel(width: geo.size.width, fit: fit)
+                        // 티켓 그림자가 아래 버튼 위로 드리워지게 카드를 버튼보다 위에 둔다. 발권할 때 떨어지는 티켓도 맨 위에 있어 그림자가 버튼에 진다
+                        carousel(width: geo.size.width, fit: fit).zIndex(1)
                         bottomBar.frame(width: TicketRenderer.W * fit).opacity(moving ? 0 : 1).padding(.top, 14)
                     }
+                    // 캐러셀이 가운데 카드에 자리를 잡기 전의 한 프레임은 감춘다
+                    .opacity(settled ? 1 : 0)
                     .transition(Self.swap)
                     Spacer(minLength: 0)
                     // 아래 버튼 줄(높이 60, 아래 여백 10)이 덮는 자리에, 로고 아래 여백(14)만큼 더 비워 위아래로 보이는 간격을 맞춘다
@@ -82,7 +87,7 @@ struct TicketsView: View {
     // MARK: 머리
 
     private var brand: some View {
-        Text("Airchive").ui(32, 38, .bold, .ink).tracking(-1.7)
+        BrandMark().onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { app.brandFrame = $0 }
     }
 
     /// 켜면 가운데 티켓이 기기를 기울인 쪽으로 기운다
@@ -183,9 +188,13 @@ struct TicketsView: View {
             // 화면이 새로 그려질 때 scrollPosition의 첫 값은 무시되어 첫 장에 머문다(발권·보관 직후).
             // 배치가 끝난 다음 가운데 카드로 한 번 맞춘다
             .onAppear {
-                guard let id = app.carId else { return }
-                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
+                guard let id = app.carId else { settled = true; return }
+                DispatchQueue.main.async {
+                    proxy.scrollTo(id, anchor: .center)
+                    DispatchQueue.main.async { settled = true }
+                }
             }
+            .onDisappear { settled = false }
         }
         .scrollIndicators(.hidden)
         .contentMargins(.horizontal, max(0, (width - cardW) / 2), for: .scrollContent)
@@ -200,6 +209,8 @@ struct TicketsView: View {
         }
         // 손으로 넘기는 동안만 버튼을 감춘다. 코드로 옮길 때(.animating)는 목록이 바뀌며 끝나면 idle이 오지 않을 때가 있다
         .onScrollPhaseChange { _, phase in
+            // 자리를 잡으려고 코드로 옮기는 동안에는 버튼 줄을 건드리지 않는다
+            guard settled else { return }
             let m = phase == .tracking || phase == .interacting || phase == .decelerating
             if m != moving { withAnimation(.easeOut(duration: m ? 0.1 : 0.22)) { moving = m } }
         }
@@ -222,6 +233,7 @@ struct TicketsView: View {
                 TicketCardView(flight: f, flip: store.flips[f.id], width: cardW)
             }
         }
+        .ticketShadow(cardW / TicketRenderer.W)
         // 가운데 카드는 기기를 기울인 쪽으로 기운다
         .rotation3DEffect(.degrees(tilt.x * 14), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
         .rotation3DEffect(.degrees(-tilt.y * 10), axis: (x: 1, y: 0, z: 0), perspective: 0.45)
@@ -261,6 +273,7 @@ struct TicketsView: View {
                     ForEach(store.flights) { f in
                         GeometryReader { g in
                             TicketCardView(flight: f, flip: store.flips[f.id], width: g.size.width)
+                                .ticketShadow(g.size.width / TicketRenderer.W)
                         }
                         .aspectRatio(TicketRenderer.W / TicketRenderer.H, contentMode: .fit)
                         // 한 장씩 보기와 오갈 때 날아가는 티켓이 이 자리를 쓴다
@@ -343,12 +356,10 @@ struct TicketsView: View {
             return false
         }
         let old = f.photo?.id
-        // 인쇄가 끝나 클립에 끼워질 때까지는 카드에 사진이 없는 것처럼 보인다
-        app.pinning = id
+        app.loadingPhoto = false
         store.update(id) { $0.photo = place }
         if let old { store.dropPhoto(old) }
-        app.loadingPhoto = false
-        // 카드가 뒷면으로 돌아선 뒤 사진만 발권구에서 인쇄되어 나온다
+        // 카드가 뒷면으로 돌아선 뒤 사진이 발권구에서 인쇄되어 나와 제자리에 앉고 클립에 물린다. 끝날 때까지 조작을 막는다
         app.printPhoto(id)
         return true
     }

@@ -95,10 +95,14 @@ enum Airports {
         byCode[code.uppercased()].map { ($0.lat, $0.lon) }
     }
 
-    /// 코드, 도시, 공항 이름(한글·영문)으로 찾는다. 검색어가 없으면 자주 가는 공항을 보여 준다
+    /// 코드, 도시, 공항 이름(한글·영문)으로 찾는다. 검색어가 없으면 모든 공항을 보여 준다
     static func find(_ query: String) -> [Airport] {
         let q = query.trimmingCharacters(in: .whitespaces)
-        if q.isEmpty { return popular.compactMap { known($0) } }
+        if q.isEmpty {
+            // 자주 가는 공항을 먼저, 나머지는 코드의 알파벳 차례로
+            let rest = all.map(\.airport).filter { !popular.contains($0.code) }.sorted { $0.code < $1.code }
+            return popular.compactMap { known($0) } + rest
+        }
         let up = q.uppercased(), low = q.lowercased()
         let ranked: [(Airport, Int)] = all.compactMap { e in
             let a = e.airport, ko = "\(a.city) \(a.name)", en = e.english.lowercased()
@@ -113,7 +117,7 @@ enum Airports {
             return (a, rank)
         }
         // 같은 순위 안에서는 목록의 차례를 지킨다
-        return ranked.enumerated().sorted { ($0.element.1, $0.offset) < ($1.element.1, $1.offset) }.prefix(8).map { $0.element.0 }
+        return ranked.enumerated().sorted { ($0.element.1, $0.offset) < ($1.element.1, $1.offset) }.map { $0.element.0 }
     }
 
     /// 두 공항 사이의 대권 거리(km). 좌표를 모르면 nil
