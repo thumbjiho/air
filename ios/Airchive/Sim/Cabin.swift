@@ -367,14 +367,21 @@ enum Cabin {
         path(r2); g.setLineWidth(1); g.setStrokeColor(rgb(V(20, 28, 50), 0.07)); g.strokePath()
     }
 
-    private static func paneGlass(_ g: CGContext, _ q: Pane, _ shot: CGImage?, _ grainy: CGImage?, _ vbox: Box, _ dim: Double) {
+    private static func paneGlass(_ g: CGContext, _ q: Pane, _ shot: CGImage?, _ grainy: CGImage?, _ vbox: Box, _ dim: Double, withShade: Bool = true) {
         let x = q.box.x, y = q.box.y, w = q.box.w, h = q.box.h, d = dimOf(dim)
         g.saveGState(); poly(g, q.pts, q.r); g.clip()
         // 풍경은 창마다 다시 그리지 않고, 한 번 그려 둔 그림에서 이 창에 해당하는 자리만 비춘다
         if let shot = shot { image(g, shot, vbox.x, vbox.y, vbox.w, vbox.h) }
         if let grainy = grainy { image(g, grainy, vbox.x, vbox.y, vbox.w, vbox.h) }
-        // 덮개: 평소에는 맨 위에 조금만 내려와 있고, 닫으면(shade 0~1) 창 아래까지 내려온다
-        let sh = h * (0.075 + 0.925 * clamp(q.shade))
+        // 덮개: 화면에서는 따로 그린 한 장을 옮겨 쓰고(shadeImage), 한 장에 다 그릴 때만 여기서 그린다
+        if withShade { drawShade(g, x: x, y: y, w: w, h: h, sh: shadeTop(h, q.shade), d: d) }
+        g.restoreGState()
+    }
+
+    /// 덮개 아래 끝의 높이. 평소에는 맨 위에 조금만 내려와 있고, 닫으면(shade 0~1) 창 아래까지 내려온다
+    static func shadeTop(_ h: Double, _ shade: Double) -> Double { h * (0.075 + 0.925 * clamp(shade)) }
+
+    private static func drawShade(_ g: CGContext, x: Double, y: Double, w: Double, h: Double, sh: Double, d: Double) {
         fillLinear(g, CGRect(x: x, y: y, width: w, height: sh), y + sh - h * 0.3, y + sh, [
             (0, tone(V(228, 231, 236), V(35, 37, 45), d)), (1, tone(V(246, 247, 249), V(52, 55, 65), d)),
         ])
@@ -382,8 +389,19 @@ enum Cabin {
         g.setFillColor(tone(V(20, 26, 44), white, d, 0.16, 0.14))
         g.addPath(CGPath(roundedRect: CGRect(x: x + w / 2 - w * 0.07, y: y + sh - 6, width: w * 0.14, height: 2.6), cornerWidth: 1.3, cornerHeight: 1.3, transform: nil))
         g.fillPath()
-        g.restoreGState()
     }
+
+    private static var shadeCache: (key: [Int], img: CGImage)?
+    /// 다 닫힌 덮개 한 장(창 높이 + 아래 그늘 9pt). 덮개가 움직이는 동안은 다시 그리지 않고 자리만 옮긴다. 조명이 바뀔 때만 새로 그린다
+    static func shadeImage(w: Double, h: Double, dim: Double) -> CGImage? {
+        let d = dimOf(dim), key = [Int(w * 10), Int(h * 10), Int((d * 60).rounded())]
+        if let c = shadeCache, c.key == key { return c.img }
+        guard let img = layer(CGRect(x: 0, y: 0, width: w, height: h + 9), { g in drawShade(g, x: 0, y: 0, w: w, h: h, sh: h, d: d) }) else { return nil }
+        shadeCache = (key, img)
+        return img
+    }
+
+    static var scale: CGFloat { CGFloat(dpr) }
 
     private static func paneTop(_ g: CGContext, _ q: Pane) {
         let x = q.box.x, y = q.box.y, w = q.box.w, h = q.box.h
@@ -501,7 +519,7 @@ enum Cabin {
         g.clear(CGRect(x: 0, y: 0, width: W, height: H))
         let L = panes(W, H, shades, cy, ww, gap)
         prepareTop(L.panes, L.v, L.area)
-        for q in L.panes { paneGlass(g, q, nil, filmCache?.img, L.v, dim) }
+        for q in L.panes { paneGlass(g, q, nil, filmCache?.img, L.v, dim, withShade: false) }
         if let t = topCache?.img { image(g, t, L.area.minX, L.area.minY, L.area.width, L.area.height) }
     }
 

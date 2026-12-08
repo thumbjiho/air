@@ -41,7 +41,12 @@ final class SimModel {
     @ObservationIgnored private var dimT = 0.0
     private static let dimCurve = Bezier(0.42, 0, 0.58, 1)
     @ObservationIgnored var shades = [0.0, 0.0, 0.0]
+    /// 화면에 그린 덮개 자리. 덮개는 미리 그린 한 장을 이 자리로 옮기기만 한다(매 프레임 다시 그리지 않는다)
+    var shadeView = [0.0, 0.0, 0.0]
+    @ObservationIgnored private var shadeGlowAge = 0.0
     @ObservationIgnored var shadeGoals = [0.0, 0.0, 0.0]
+    /// 손가락으로 끌고 있는 덮개(그동안은 손가락을 바로 따라간다)
+    @ObservationIgnored var shadeHeld: Int?
     @ObservationIgnored var boxes: [CGRect] = []
     @ObservationIgnored var gazeGoal = CGPoint.zero
     @ObservationIgnored private var link: CADisplayLink?
@@ -105,6 +110,7 @@ final class SimModel {
         speed = 1
         shades = [0, 0, 0]
         shadeGoals = [0, 0, 0]
+        shadeView = [0, 0, 0]
         stubFlip = nil
         gazeX = 0; gazeY = 0; gazeGoal = .zero
         remaining = (time?.min ?? 0) * 60
@@ -151,6 +157,25 @@ final class SimModel {
     func toggleShade(_ k: Int) {
         guard shadeGoals.indices.contains(k) else { return }
         shadeGoals[k] = shadeGoals[k] > 0 ? 0 : 1
+    }
+
+    /// 덮개를 끌기 시작한다. 손가락 아래 덮개의 높이(0~1)를 돌려준다
+    func holdShade(_ k: Int) -> Double? {
+        guard shadeGoals.indices.contains(k) else { return nil }
+        shadeHeld = k
+        return shades[k]
+    }
+
+    func dragShade(_ k: Int, to v: Double) {
+        guard shadeGoals.indices.contains(k) else { return }
+        shadeGoals[k] = min(1, max(0, v))
+    }
+
+    /// 놓으면 실제 창 덮개처럼 그 자리에 멈춘다(끝에 아주 가까우면 끝까지 붙는다)
+    func releaseShade(_ k: Int) {
+        guard shadeGoals.indices.contains(k) else { return }
+        shadeHeld = nil
+        if shadeGoals[k] < 0.04 { shadeGoals[k] = 0 } else if shadeGoals[k] > 0.96 { shadeGoals[k] = 1 }
     }
 
     func syncSideEffects() {
@@ -215,9 +240,17 @@ final class SimModel {
 
         // 창 덮개: 목표만 바꾸고, 실제 높이는 매 프레임 목표를 향해 따라간다
         let follow = 1 - pow(0.87, dt * 60)
+        let held = 1 - pow(0.4, dt * 60)
+        var moved = false, settled = false
         for k in shades.indices {
             let d = shadeGoals[k] - shades[k]
-            if abs(d) > 0.002 { shades[k] += d * follow; redraw = true } else if shades[k] != shadeGoals[k] { shades[k] = shadeGoals[k]; redraw = true }
+            if abs(d) > 0.002 { shades[k] += d * (k == shadeHeld ? held : follow); moved = true } else if shades[k] != shadeGoals[k] { shades[k] = shadeGoals[k]; moved = true; settled = true }
+        }
+        if moved {
+            shadeView = shades
+            // 불이 꺼져 있으면 덮개를 닫은 만큼 벽으로 번지는 빛이 줄어든다. 빛은 부드러워 가끔(초당 12번)만 다시 그린다
+            shadeGlowAge += dt
+            if dim > 0 && (settled || shadeGlowAge >= 1.0 / 12) { shadeGlowAge = 0; redraw = true }
         }
 
         // 조명: 배경, 단추와 같은 빠르기(0.9초), 같은 곡선으로 따라간다

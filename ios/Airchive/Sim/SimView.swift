@@ -44,7 +44,7 @@ struct SimView: View {
                 timer.frame(height: 64)
                     .position(x: geo.size.width / 2, y: (top - geo.safeAreaInsets.top) / 2)
                     .opacity(live ? 1 : 0)
-                Text("절취선을 끝에서 끝까지 그어 주세요")
+                Text("절취선을 끝까지 그어 주세요")
                     .ui(13, 18, .semibold, .white)
                     .colorMultiply(dark ? Color(hex: 0xF4F5F8) : .ink)
                     .opacity(sim.stage == .ready ? 1 : 0)
@@ -78,7 +78,8 @@ struct SimView: View {
             // 비행 중에는 남은 조각이 손가락이 있는 쪽을 바라본다
             .simultaneousGesture(DragGesture(minimumDistance: 10, coordinateSpace: .local)
                 .onChanged { v in
-                    guard live else { return }
+                    // 창 덮개를 끄는 중이면 시선은 따라가지 않는다
+                    guard live, sim.shadeHeld == nil else { return }
                     sim.dragging = true
                     let cx = geo.size.width / 2, cy = sceneTop(geo, fit: fit) + (Self.drop + Self.lineY / 2) * fit
                     let px = max(-1, min(1, (v.location.x - cx) / max(1, cx))), py = max(-1, min(1, (v.location.y - cy) / max(cy, geo.size.height - cy)))
@@ -357,6 +358,7 @@ private struct CabinWindows: View {
     let sim: SimModel
     let flight: Flight
     let seatRight: Bool
+    @State private var held: (Int, Double)?
 
     var body: some View {
         let from = Airports.coordinate(flight.from.code) ?? (lat: 37.46, lon: 126.44), to = Airports.coordinate(flight.to.code) ?? from
@@ -375,6 +377,7 @@ private struct CabinWindows: View {
                     }
                 }
                 .offset(x: L.sky.minX, y: L.sky.minY)
+            CabinShades(sim: sim, panes: L.panes, radius: L.radius)
             CabinOver(sim: sim)
         }
         .frame(width: 1100, height: 500, alignment: .topLeading)
@@ -386,6 +389,22 @@ private struct CabinWindows: View {
                 sim.toggleShade(k)
             }
         }
+        // 창을 잡고 위아래로 끌면 덮개가 손가락을 따라오고, 놓은 자리에 멈춘다(반만 닫을 수도 있다)
+        .simultaneousGesture(DragGesture(minimumDistance: 8, coordinateSpace: .local)
+            .onChanged { v in
+                if held == nil, let k = sim.boxes.firstIndex(where: { $0.contains(v.startLocation) }), let s = sim.holdShade(k) {
+                    held = (k, s)
+                    Haptics.tap(.soft)
+                }
+                guard let (k, s) = held, sim.boxes.indices.contains(k) else { return }
+                sim.dragShade(k, to: s + v.translation.height / max(1, sim.boxes[k].height * 0.925))
+            }
+            .onEnded { _ in
+                guard let (k, _) = held else { return }
+                held = nil
+                sim.releaseShade(k)
+                Haptics.tap(.soft)
+            })
     }
 }
 
@@ -406,7 +425,36 @@ private struct CabinBack: View {
     }
 }
 
-/// 풍경 위 층: 필름, 덮개, 유리 가장자리
+/// 창 덮개: 미리 그린 한 장을 창마다 자리만 옮겨 얹는다. 끄는 동안 CPU로 다시 그리지 않아 손가락을 부드럽게 따라온다
+private struct CabinShades: View {
+    let sim: SimModel
+    let panes: [CGRect]
+    let radius: CGFloat
+
+    var body: some View {
+        // frame은 조명이 바뀔 때도 올라가므로, 그때 덮개 색을 새로 받는다
+        let pos = sim.shadeView, _ = sim.frame
+        let img = panes.first.flatMap { Cabin.shadeImage(w: $0.width, h: $0.height, dim: sim.dim) }
+        ZStack(alignment: .topLeading) {
+            if let img {
+                ForEach(panes.indices, id: \.self) { k in
+                    let p = panes[k], s = k < pos.count ? pos[k] : 0
+                    Image(decorative: img, scale: Cabin.scale)
+                        .resizable()
+                        .frame(width: p.width, height: p.height + 9)
+                        .offset(y: Cabin.shadeTop(p.height, s) - p.height)
+                        .frame(width: p.width, height: p.height, alignment: .topLeading)
+                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .circular))
+                        .offset(x: p.minX, y: p.minY)
+                }
+            }
+        }
+        .frame(width: 1100, height: 500, alignment: .topLeading)
+        .allowsHitTesting(false)
+    }
+}
+
+/// 풍경 위 층: 필름, 유리 가장자리
 private struct CabinOver: View {
     let sim: SimModel
 
