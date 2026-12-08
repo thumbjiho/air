@@ -219,19 +219,13 @@ struct DockView: View {
         }
     }
 
-    /// filled: 검은 단추에 흰 아이콘. 새 티켓 만들기처럼 눈에 잘 띄어야 하는 단추에 쓴다
+    /// filled: 검은 유리에 흰 아이콘. 새 티켓 만들기처럼 눈에 잘 띄어야 하는 단추에 쓴다
     private func fab(_ icon: AppIcon, filled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            if filled {
-                icon.view(21).foregroundStyle(Color.white)
-                    .frame(width: 60, height: 60)
-                    .background(Circle().fill(Color.ink))
-                    .shadow(color: Color(hex: 0x0F1115, alpha: 0.22), radius: 14, y: 8)
-                    .contentShape(Circle())
-            } else {
-                // 흰 아이콘에 색을 곱해 입힌다. 불을 끄고 켤 때 색이 섞여 가며 바뀐다
-                icon.view(21).foregroundStyle(Color.white).colorMultiply(dark ? Color(hex: 0xE6E8EE) : Color.ink).glassCircle(dark: dark)
-            }
+            // 흰 아이콘에 색을 곱해 입힌다. 불을 끄고 켤 때 색이 섞여 가며 바뀐다
+            icon.view(21).foregroundStyle(Color.white)
+                .colorMultiply(filled ? Color.white : dark ? Color(hex: 0xE6E8EE) : Color.ink)
+                .glassCircle(dark: dark, tint: filled ? Color.ink : nil)
         }
         .buttonStyle(PressStyle(scale: 0.92))
     }
@@ -245,9 +239,7 @@ struct DockView: View {
             // 흰 글자에 색을 곱해 입힌다. 글자 색을 바로 바꾸면 불을 끄고 켤 때 중간에 흐려진다
             .colorMultiply(fg)
             .frame(width: 200, height: 60)
-            .background(Capsule().fill(bg))
-            .shadow(color: Color(hex: 0x0F1115, alpha: 0.22), radius: 15, y: 10)
-            .contentShape(Capsule())
+            .floatingGlass(tint: bg, dark: dark)
             // 불을 끄고 켤 때 배경(0.9초)과 같은 빠르기로 바뀐다
             .animation(.easeInOut(duration: 0.9), value: bg)
         }

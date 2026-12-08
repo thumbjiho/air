@@ -162,8 +162,7 @@ struct SimView: View {
             label()
                 .foregroundStyle(Color.white)
                 .colorMultiply(on ? (dark ? Color.ink : Color.white) : (off ?? (dark ? Color(hex: 0xE6E8EE) : Color.muted)))
-                .glassCircle(44, dark: dark)
-                .overlay { if on { Circle().fill(dark ? Color(hex: 0xF1F2F5) : Color.ink).overlay(label().foregroundStyle(dark ? Color.ink : Color.white)) } }
+                .glassCircle(44, dark: dark, tint: on ? (dark ? Color(hex: 0xF1F2F5) : Color.ink) : nil)
         }
         .buttonStyle(PressStyle(scale: 0.94))
     }

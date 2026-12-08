@@ -5,11 +5,10 @@ struct EditorView: View {
     enum Tab: Hashable { case info, look }
     enum Side: Hashable { case from, to }
     enum Popup: Hashable { case depDate, depTime, arrDate, arrTime, dur }
-    /// 크게 띄워 넣는 글자 칸. 편명과 항공사, 출발과 도착 공항이 둘씩 짝을 이룬다
+    /// 크게 띄워 넣는 글자 칸. 편명 → 항공사, 출발 → 도착 공항 차례로 이어 넣는다
     enum Key: Hashable {
         case no, airline, from, to
         var side: Side? { self == .from ? .from : self == .to ? .to : nil }
-        var pair: [Key] { self == .no || self == .airline ? [.no, .airline] : [.from, .to] }
     }
 
     @Environment(AppModel.self) private var app
@@ -20,6 +19,10 @@ struct EditorView: View {
     @FocusState private var focus: Key?
     /// 마지막으로 크게 넣던 칸. 닫히는 동안에도 그 칸을 그대로 보인다
     @State private var lastKey: Key = .no
+    /// 크게 넣는 화면에 보이는 칸. 칸을 오갈 때(편명 → 항공사 같은)만 밀어 넘기는 애니메이션을 준다
+    @State private var shownKey: Key = .no
+    /// 크게 넣는 화면이 글자 칸(편명·공항)인지, 날짜·비행시간인지. 닫히며 흐려지는 동안에도 마지막 모습을 유지해, 다른 쪽이 비쳐 보이지 않는다
+    @State private var textMode = false
 
     private static let utc: Calendar = {
         var c = Calendar(identifier: .gregorian)
@@ -59,13 +62,14 @@ struct EditorView: View {
         // 아래 버튼 줄은 달력 자리와 겹치므로 크게 넣는 동안에는 감춘다
         .onChange(of: focusMode) { _, on in withAnimation(.easeOut(duration: 0.2)) { app.dockOff = on } }
         .onDisappear { if focusMode { app.dockOff = false } }
+        .onChange(of: popup) { _, p in if p != nil { textMode = false } }
         // 숫자 자판에는 닫는 키가 없다. 자판 위에 따로 자리를 잡아야 입력 칸을 가리지 않는다
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if focus != nil {
                 HStack {
                     Spacer()
-                    Button { if focus == .no { focus = .airline } else { hideKeyboard() } } label: {
-                        Text(focus == .no ? "다음" : "완료").ui(16, 22, .semibold, .ink).padding(.horizontal, 16).frame(height: 44)
+                    Button { if let f = focus, let n = Self.next(f) { focus = n } else { hideKeyboard() } } label: {
+                        Text(focus.flatMap(Self.next) != nil ? "다음" : "완료").ui(16, 22, .semibold, .ink).padding(.horizontal, 16).frame(height: 44)
                     }
                     .buttonStyle(.plain)
                 }
@@ -77,7 +81,14 @@ struct EditorView: View {
         // 무작위로 채우면 입력 칸의 글자도 따라 바뀐다
         .onChange(of: app.draft.from.code) { _, v in if focus != .from { fromText = v } }
         .onChange(of: app.draft.to.code) { _, v in if focus != .to { toText = v } }
-        .onChange(of: focus) { _, v in if let v { lastKey = v; close() } }
+        .onChange(of: focus) { old, v in
+            guard let v else { return }
+            textMode = true
+            lastKey = v
+            close()
+            // 처음 열 때는 그 칸이 바로 보이고, 크게 넣는 중에 다른 칸으로 넘어갈 때만 옆으로 밀려 바뀐다
+            if old != nil { withAnimation(Bezier.out.animation(0.38)) { shownKey = v } } else { shownKey = v }
+        }
     }
 
     private var title: String {
@@ -109,10 +120,6 @@ struct EditorView: View {
     private var info: some View {
         let f = app.draft
         Group {
-        HStack(alignment: .top, spacing: 10) {
-            labeled("편명") { textSlot(f.no, key: .no) }
-            labeled("항공사") { textSlot(f.airline, key: .airline) }
-        }
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 labeled("출발 공항", required: true) { airportField(.from) }
@@ -135,6 +142,12 @@ struct EditorView: View {
             }
         }
         .zIndex(1)
+
+        // 편명과 항공사는 넣지 않아도 발권할 수 있어 맨 아래에 둔다
+        HStack(alignment: .top, spacing: 10) {
+            labeled("편명 (선택)") { textSlot(f.no, key: .no) }
+            labeled("항공사 (선택)") { textSlot(f.airline, key: .airline) }
+        }
     }
 
     private func labeled<V: View>(_ title: String, required: Bool = false, @ViewBuilder _ content: () -> V) -> some View {
@@ -168,7 +181,7 @@ struct EditorView: View {
                 Color.appBg.contentShape(Rectangle()).onTapGesture { hideKeyboard(); close() }
                 textBig
                     .padding(.top, geo.size.height * 0.12)
-                    .opacity(focus != nil ? 1 : 0)
+                    .opacity(textMode ? 1 : 0)
                     .allowsHitTesting(focus != nil)
                 // 큰 숫자는 자판이든 달력이든 아래가 바뀌어도 늘 같은 높이에 둔다
                 ZStack(alignment: .top) {
@@ -194,7 +207,7 @@ struct EditorView: View {
                 }
                 .animation(.easeOut(duration: 0.2), value: depPicking)
                 .padding(.top, geo.size.height * 0.17)
-                .opacity(focus == nil ? 1 : 0)
+                .opacity(textMode ? 0 : 1)
             }
             .overlay(alignment: .bottom) {
                 if focusMode && focus == nil {
@@ -373,6 +386,15 @@ struct EditorView: View {
         }
     }
 
+    /// "다음"으로 이어지는 칸. 편명 다음은 항공사, 출발 공항 다음은 도착 공항
+    private static func next(_ k: Key) -> Key? {
+        switch k {
+        case .no: .airline
+        case .from: .to
+        default: nil
+        }
+    }
+
     private static func label(_ k: Key) -> String {
         switch k {
         case .no: "편명"
@@ -410,13 +432,10 @@ struct EditorView: View {
     private var textBig: some View {
         let key = focus ?? lastKey
         return VStack(spacing: 26) {
-            // 공항은 출발과 도착을 세그먼트로 오가고, 편명과 항공사는 제목만 두고 "다음"으로 넘어간다
-            Group {
-                if key.side != nil {
-                    PillSegment(items: key.pair.map { ($0, Self.label($0)) },
-                                selection: Binding(get: { key }, set: { focus = $0 }), fill: true)
-                } else {
-                    Text(Self.label(key)).ui(15, 20, .semibold, .muted).contentTransition(.opacity)
+            // 제목만 두고, 편명 → 항공사, 출발 공항 → 도착 공항은 "다음"으로 넘어간다
+            ZStack {
+                ForEach([Key.no, .airline, .from, .to], id: \.self) { k in
+                    Text(Self.label(k)).ui(15, 20, .semibold, .muted).modifier(Slide(k, shownKey))
                 }
             }
             .frame(width: 236, height: 44)
@@ -431,12 +450,12 @@ struct EditorView: View {
                         // 편명과 공항 코드는 영문으로 넣으므로 처음부터 영문 자판을 띄운다. 항공사는 한글로 쓸 수 있다
                         .keyboardType(k == .airline ? .default : .asciiCapable)
                         .autocorrectionDisabled()
-                        .submitLabel(k == .no ? .next : .done)
-                        .onSubmit { if k == .no { focus = .airline } }
+                        .submitLabel(k == .no || k == .from ? .next : .done)
+                        .onSubmit { if let n = Self.next(k) { focus = n } }
                         .focused($focus, equals: k)
                         .onChange(of: fromText) { _, v in if k == .from { typed(.from, v) } }
                         .onChange(of: toText) { _, v in if k == .to { typed(.to, v) } }
-                        .opacity(k == key ? 1 : 0)
+                        .modifier(Slide(k, shownKey, distance: 90))
                         .allowsHitTesting(k == key)
                 }
             }
@@ -445,8 +464,27 @@ struct EditorView: View {
             if let side = key.side {
                 suggestions(side).frame(maxWidth: 360).padding(.horizontal, 16)
             } else {
-                Text(key == .no ? "영문과 숫자만, 7자까지" : "20자까지").ui(15, 20, .medium, .muted)
+                ZStack {
+                    ForEach([Key.no, .airline], id: \.self) { k in
+                        Text(k == .no ? "영문과 숫자만, 7자까지" : "20자까지").ui(15, 20, .medium, .muted).modifier(Slide(k, shownKey))
+                    }
+                }
             }
+        }
+    }
+
+    /// 크게 넣는 칸을 오갈 때, 앞 칸은 왼쪽으로 흐려지며 빠지고 다음 칸은 오른쪽에서 흐려진 채 들어온다
+    private struct Slide: ViewModifier {
+        let k: Key, shown: Key
+        var distance: CGFloat = 40
+        init(_ k: Key, _ shown: Key, distance: CGFloat = 40) { self.k = k; self.shown = shown; self.distance = distance }
+        private static let order: [Key] = [.no, .airline, .from, .to]
+        func body(content: Content) -> some View {
+            let i = Self.order.firstIndex(of: k) ?? 0, j = Self.order.firstIndex(of: shown) ?? 0
+            content
+                .opacity(i == j ? 1 : 0)
+                .offset(x: i == j ? 0 : (i < j ? -distance : distance))
+                .blur(radius: i == j ? 0 : 6)
         }
     }
 
@@ -465,10 +503,12 @@ struct EditorView: View {
     }
 
     private func suggestions(_ side: Side) -> some View {
-        // 자판 위 빈 곳에 들어가도록 다섯 개까지만 보인다. 반대편에 이미 고른 공항은 뺀다
+        // 자판 위 빈 곳에 다섯 줄까지 보이고, 더 있으면 그때만 목록 안에서 스크롤해 다음 공항들을 본다. 반대편에 이미 고른 공항은 뺀다
         let other = airport(side == .from ? .to : .from).code
-        let found = Array(Airports.find(side == .from ? fromText : toText).filter { $0.code != other }.prefix(5))
-        return VStack(spacing: 0) {
+        let found = Airports.find(side == .from ? fromText : toText).filter { $0.code != other }
+        let rows = CGFloat(min(found.count, 5))
+        return ScrollView {
+            LazyVStack(spacing: 0) {
             ForEach(found, id: \.code) { a in
                 Button {
                     if side == .from { fromText = a.code } else { toText = a.code }
@@ -487,9 +527,14 @@ struct EditorView: View {
                 }
                 .buttonStyle(.plain)
             }
+            }
+            .padding(.vertical, found.isEmpty ? 0 : 4)
         }
-        .padding(.vertical, found.isEmpty ? 0 : 4)
+        // 다섯 줄 안에 다 들어가면 스크롤하지 않는다
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: rows * 44 + (found.isEmpty ? 0 : 8))
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.field))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func customFields(_ side: Side) -> some View {

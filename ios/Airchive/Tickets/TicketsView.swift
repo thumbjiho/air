@@ -99,9 +99,7 @@ struct TicketsView: View {
         } label: {
             AppIcon.gyro.view(18)
                 .foregroundStyle(on ? Color.white : Color.muted)
-                .frame(width: 40, height: 40)
-                .background(Circle().fill(on ? Color.ink : Color.field))
-                .contentShape(Circle())
+                .glassCircle(40, tint: on ? Color.ink : nil)
         }
         .buttonStyle(PressStyle(scale: 0.92))
         .accessibilityLabel(on ? "기울기 끄기" : "기울기 켜기")

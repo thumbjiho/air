@@ -99,8 +99,8 @@ enum Airports {
     static func find(_ query: String) -> [Airport] {
         let q = query.trimmingCharacters(in: .whitespaces)
         if q.isEmpty {
-            // 자주 가는 공항을 먼저, 나머지는 코드의 알파벳 차례로
-            let rest = all.map(\.airport).filter { !popular.contains($0.code) }.sorted { $0.code < $1.code }
+            // 자주 가는 공항을 먼저, 나머지는 목록에 적은 차례(가까운 지역의 큰 공항부터)로
+            let rest = all.map(\.airport).filter { !popular.contains($0.code) }
             return popular.compactMap { known($0) } + rest
         }
         let up = q.uppercased(), low = q.lowercased()

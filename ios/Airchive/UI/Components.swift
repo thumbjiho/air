@@ -45,26 +45,40 @@ struct PressStyle: ButtonStyle {
     }
 }
 
-/// 유리 질감의 둥근 단추
-struct GlassCircle: ViewModifier {
-    var size: CGFloat = 60
+/// 화면 위에 떠 있는 단추의 바탕. 떠 있는 단추는 모두 이 유리 하나만 쓴다(테두리·그림자를 따로 더하지 않는다).
+/// tint가 있으면 그 색이 든 유리(주요 단추), 없으면 맑은 유리. iOS 26 전에는 같은 모양의 단색으로 대신한다
+struct FloatingGlass: ViewModifier {
+    var tint: Color?
     var dark = false
     func body(content: Content) -> some View {
-        content
-            .frame(width: size, height: size)
-            // 재질(material)은 화면의 밝음/어둠 설정을 따라 한순간에 바뀌어, 불을 끄고 켤 때 테두리와 면이 따로 바뀌어 보였다.
-            // 단추 뒤는 늘 민무늬 배경이라 재질 대신 그 위에 얹었을 때와 같은 색을 직접 칠해, 면과 테두리가 함께 섞여 가며 바뀐다
-            .background {
-                Circle().fill(dark ? Color(hex: 0x28292F) : Color(hex: 0xEEEFF1))
-                Circle().strokeBorder(dark ? Color.white.opacity(0.1) : Color.white.opacity(0.85), lineWidth: 1)
-            }
-            .shadow(color: Color(hex: 0x0F1115, alpha: dark ? 0.4 : 0.16), radius: 14, y: 8)
-            .contentShape(Circle())
+        if #available(iOS 26, *) {
+            content
+                .glassEffect(glass, in: Capsule())
+                .contentShape(Capsule())
+        } else {
+            content
+                .background {
+                    Capsule().fill(tint ?? (dark ? Color(hex: 0x28292F) : Color(hex: 0xEEEFF1)))
+                    Capsule().strokeBorder(Color.white.opacity(tint != nil || dark ? 0.12 : 0.85), lineWidth: 1)
+                }
+                .shadow(color: Color(hex: 0x0F1115, alpha: dark ? 0.4 : 0.16), radius: 14, y: 8)
+                .contentShape(Capsule())
+        }
+    }
+
+    @available(iOS 26, *)
+    private var glass: Glass {
+        if let tint { return .regular.tint(tint) }
+        return dark ? .regular.tint(Color.black.opacity(0.3)) : .regular
     }
 }
 
 extension View {
-    func glassCircle(_ size: CGFloat = 60, dark: Bool = false) -> some View { modifier(GlassCircle(size: size, dark: dark)) }
+    func floatingGlass(tint: Color? = nil, dark: Bool = false) -> some View { modifier(FloatingGlass(tint: tint, dark: dark)) }
+    /// 떠 있는 둥근 단추
+    func glassCircle(_ size: CGFloat = 60, dark: Bool = false, tint: Color? = nil) -> some View {
+        frame(width: size, height: size).floatingGlass(tint: tint, dark: dark)
+    }
 }
 
 extension View {
